@@ -1,0 +1,37 @@
+{
+  "name": "whatsapp-saas",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "npm run build -w @wa/shared && npm run build -w @wa/db -w @wa/whatsapp && npm run build -w @wa/api -w @wa/worker -w @wa/web",
+    "build:shared": "npm run build -w @wa/shared && npm run build -w @wa/db -w @wa/whatsapp",
+    "dev:infra": "docker compose up -d postgres redis",
+    "dev:api": "npm run dev -w @wa/api",
+    "dev:worker": "npm run dev -w @wa/worker",
+    "dev:web": "npm run dev -w @wa/web",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "test:e2e": "npm run test:e2e -w @wa/api -w @wa/worker",
+    "db:migrate": "npm run db:migrate -w @wa/db",
+    "db:deploy": "npm run db:deploy -w @wa/db",
+    "db:seed": "npm run db:seed -w @wa/db"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3",
+    "typescript": "~6.0.2",
+    "typescript-eslint": "^8.75.0"
+  }
+}

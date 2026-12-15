@@ -1,0 +1,782 @@
+// Phases 1–5 and billing. See docs/DATABASE.md for the full design; later phases add their tables.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum MemberRole {
+  owner
+  admin
+  member
+
+  @@map("member_role")
+}
+
+enum BusinessCategory {
+  retail
+  education
+  real_estate
+  services
+  healthcare
+  food
+  other
+
+  @@map("business_category")
+}
+
+enum ConsentStatus {
+  unknown
+  opted_in
+  opted_out
+
+  @@map("consent_status")
+}
+
+/// What kind of business-initiated message a consent covers (WhatsApp template categories).
+/// Authentication templates are never sent as campaigns, so they need no category of their own.
+enum ConsentCategory {
+  marketing
+  utility
+
+  @@map("consent_category")
+}
+
+enum ContactSource {
+  manual
+  import
+  api
+  inbound
+
+  @@map("contact_source")
+}
+
+enum SuppressionReason {
+  opt_out_keyword
+  manual
+  complaint
+  invalid_number
+
+  @@map("suppression_reason")
+}
+
+enum ImportStatus {
+  uploaded
+  queued
+  processing
+  completed
+  failed
+
+  @@map("import_status")
+}
+
+model User {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  /// Always stored lower-cased (normalised by the shared Zod schema).
+  email           String    @unique
+  passwordHash    String    @map("password_hash")
+  fullName        String    @map("full_name")
+  phoneE164       String?   @map("phone_e164")
+  emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz(6)
+  lastLoginAt     DateTime? @map("last_login_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  memberships         BusinessMember[]
+  sessions            UserSession[]
+  passwordResetTokens PasswordResetToken[]
+  emailVerifyTokens   EmailVerificationToken[]
+  auditLogs           AuditLog[]
+  consentsRecorded    ContactConsent[]
+  contactImports      ContactImport[]
+  campaignsCreated    Campaign[]
+
+  @@map("users")
+}
+
+model Business {
+  id          String           @id @default(uuid(7)) @db.Uuid
+  name        String
+  slug        String           @unique
+  category    BusinessCategory @default(other)
+  phoneE164   String?          @map("phone_e164")
+  email       String?
+  city        String?
+  state       String?
+  countryCode String           @default("IN") @map("country_code") @db.Char(2)
+  timezone    String           @default("Asia/Kolkata")
+  gstin       String?
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  members          BusinessMember[]
+  sessions         UserSession[]
+  auditLogs        AuditLog[]
+  contacts         Contact[]
+  contactConsents  ContactConsent[]
+  contactGroups    ContactGroup[]
+  groupMembers     ContactGroupMember[]
+  suppressions     SuppressionEntry[]
+  contactImports   ContactImport[]
+  whatsappAccounts WhatsAppAccount[]
+  templates        MessageTemplate[]
+  campaigns        Campaign[]
+  recipients       CampaignRecipient[]
+  messages         Message[]
+  webhookEvents    WebhookEvent[]
+  messageCharges   MessageCharge[]
+  billingActuals   BillingActual[]
+
+  @@map("businesses")
+}
+
+model BusinessMember {
+  id         String     @id @default(uuid(7)) @db.Uuid
+  businessId String     @map("business_id") @db.Uuid
+  userId     String     @map("user_id") @db.Uuid
+  role       MemberRole @default(member)
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, userId])
+  @@index([userId])
+  @@map("business_members")
+}
+
+model UserSession {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  businessId        String    @map("business_id") @db.Uuid
+  refreshTokenHash  String    @unique @map("refresh_token_hash")
+  previousTokenHash String?   @map("previous_token_hash")
+  userAgent         String?   @map("user_agent")
+  ip                String?
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastUsedAt        DateTime  @default(now()) @map("last_used_at") @db.Timestamptz(6)
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([previousTokenHash])
+  @@map("user_sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+/// Single-use link proving the user owns their email. Only the most recent one stays valid.
+model EmailVerificationToken {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("email_verification_tokens")
+}
+
+/// Append-only: never updated. The worker deletes rows older than AUDIT_RETENTION_DAYS (365).
+/// Never store secrets, tokens or passwords in metadata.
+model AuditLog {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  businessId String?  @map("business_id") @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid
+  action     String
+  entityType String?  @map("entity_type")
+  entityId   String?  @map("entity_id")
+  metadata   Json     @default("{}")
+  ip         String?
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business? @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([businessId, createdAt(sort: Desc)])
+  /// For the retention prune, which deletes by age across all businesses.
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ─── Phase 2: contacts ─────────────────────────────────────────────────────────
+
+model Contact {
+  id                 String        @id @default(uuid(7)) @db.Uuid
+  businessId         String        @map("business_id") @db.Uuid
+  /// E.164, e.g. +919876543210
+  phoneE164          String        @map("phone_e164")
+  /// ISO-3166 alpha-2 derived from the number
+  countryCode        String?       @map("country_code") @db.VarChar(2)
+  firstName          String?       @map("first_name")
+  lastName           String?       @map("last_name")
+  email              String?
+  /// Custom fields for template personalisation, e.g. {"course":"NEET"}
+  attributes         Json          @default("{}")
+  /// Per-category consent, denormalised from the latest contact_consents row covering it.
+  marketingConsent   ConsentStatus @default(unknown) @map("marketing_consent")
+  marketingConsentAt DateTime?     @map("marketing_consent_at") @db.Timestamptz(6)
+  utilityConsent     ConsentStatus @default(unknown) @map("utility_consent")
+  utilityConsentAt   DateTime?     @map("utility_consent_at") @db.Timestamptz(6)
+  source             ContactSource @default(manual)
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business   Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  consents   ContactConsent[]
+  groups     ContactGroupMember[]
+  recipients CampaignRecipient[]
+
+  @@unique([businessId, phoneE164])
+  @@index([businessId, createdAt(sort: Desc)])
+  @@index([businessId, marketingConsent])
+  @@index([businessId, utilityConsent])
+  @@map("contacts")
+}
+
+/// Immutable consent history: the evidence record. Never updated, only appended.
+model ContactConsent {
+  id               String            @id @default(uuid(7)) @db.Uuid
+  businessId       String            @map("business_id") @db.Uuid
+  contactId        String            @map("contact_id") @db.Uuid
+  status           ConsentStatus
+  /// The message categories this record gives or withdraws consent for (at least one).
+  categories       ConsentCategory[]
+  /// How consent was obtained or withdrawn, e.g. in_store, website_form, whatsapp_reply
+  source           String
+  /// Free-text evidence: form reference, register page, notes
+  proof            String?
+  recordedByUserId String?           @map("recorded_by_user_id") @db.Uuid
+  recordedAt       DateTime          @default(now()) @map("recorded_at") @db.Timestamptz(6)
+
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  contact    Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  recordedBy User?    @relation(fields: [recordedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([contactId, recordedAt(sort: Desc)])
+  @@map("contact_consents")
+}
+
+/// Phone numbers that must never receive marketing messages, even if re-imported.
+model SuppressionEntry {
+  id              String            @id @default(uuid(7)) @db.Uuid
+  businessId      String            @map("business_id") @db.Uuid
+  phoneE164       String            @map("phone_e164")
+  reason          SuppressionReason
+  note            String?
+  createdByUserId String?           @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, phoneE164])
+  @@map("suppression_list")
+}
+
+model ContactGroup {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  name        String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  members  ContactGroupMember[]
+
+  @@unique([businessId, name])
+  @@map("contact_groups")
+}
+
+model ContactGroupMember {
+  groupId    String   @map("group_id") @db.Uuid
+  contactId  String   @map("contact_id") @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  addedAt    DateTime @default(now()) @map("added_at") @db.Timestamptz(6)
+
+  group    ContactGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  contact  Contact      @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  business Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, contactId])
+  @@index([businessId, contactId])
+  @@map("contact_group_members")
+}
+
+/// A CSV/XLSX upload. Parsed rows are kept only until the import is processed.
+model ContactImport {
+  id              String       @id @default(uuid(7)) @db.Uuid
+  businessId      String       @map("business_id") @db.Uuid
+  createdByUserId String?      @map("created_by_user_id") @db.Uuid
+  fileName        String       @map("file_name")
+  status          ImportStatus @default(uploaded)
+  headers         Json
+  /// string[][] of data rows; set to NULL once processed (data minimisation).
+  rows            Json?
+  rowCount        Int          @map("row_count")
+  /// Commit options: column mapping, consent declaration, group, duplicate policy.
+  options         Json?
+  processedCount  Int          @default(0) @map("processed_count")
+  createdCount    Int          @default(0) @map("created_count")
+  updatedCount    Int          @default(0) @map("updated_count")
+  skippedCount    Int          @default(0) @map("skipped_count")
+  invalidCount    Int          @default(0) @map("invalid_count")
+  /// Per-row problems (first 1,000): [{ row, value, reason, kind }]
+  issues          Json         @default("[]")
+  failureReason   String?      @map("failure_reason")
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  startedAt       DateTime?    @map("started_at") @db.Timestamptz(6)
+  completedAt     DateTime?    @map("completed_at") @db.Timestamptz(6)
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  createdBy User?    @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([businessId, createdAt(sort: Desc)])
+  @@map("contact_imports")
+}
+
+// ─── Phase 3: WhatsApp ───────────────────────────────────────────────────────
+
+enum WaAccountStatus {
+  connected
+  token_expired
+  error
+  disconnected
+
+  @@map("wa_account_status")
+}
+
+enum WaProvider {
+  meta
+  mock
+  wati
+
+  @@map("wa_provider")
+}
+
+enum TemplateCategory {
+  marketing
+  utility
+  authentication
+
+  @@map("template_category")
+}
+
+enum TemplateStatus {
+  approved
+  pending
+  rejected
+  paused
+  disabled
+  deleted
+
+  @@map("template_status")
+}
+
+model WhatsAppAccount {
+  id                   String          @id @default(uuid(7)) @db.Uuid
+  businessId           String          @map("business_id") @db.Uuid
+  /// meta = Cloud API directly, mock = simulated, wati = through the Wati API.
+  provider             WaProvider      @default(meta)
+  /// Wati only: API host, e.g. https://live-mt-server.wati.io. Validated to be under wati.io.
+  apiBaseUrl           String?         @map("api_base_url")
+  /// Meta: WhatsApp Business Account id. Wati: workspace (tenant) id.
+  wabaId               String          @map("waba_id")
+  /// Globally unique: a number can belong to only one business on the platform.
+  /// Wati accounts use "wati:<tenant id>" (one account per Wati workspace).
+  phoneNumberId        String          @unique @map("phone_number_id")
+  displayPhoneNumber   String          @map("display_phone_number")
+  verifiedName         String?         @map("verified_name")
+  /// AES-256-GCM, "v1:iv:tag:ciphertext". NULL once disconnected. Never leaves the server.
+  accessTokenEncrypted String?         @map("access_token_encrypted")
+  /// NULL = no expiry (system-user token).
+  tokenExpiresAt       DateTime?       @map("token_expires_at") @db.Timestamptz(6)
+  status               WaAccountStatus @default(connected)
+  qualityRating        String?         @map("quality_rating")
+  messagingLimitTier   String?         @map("messaging_limit_tier")
+  /// Created by the mock provider: data is simulated and nothing reaches WhatsApp.
+  isSimulated          Boolean         @default(false) @map("is_simulated")
+  /// Sanitised provider error message, shown to the business.
+  lastError            String?         @map("last_error")
+  connectedAt          DateTime        @default(now()) @map("connected_at") @db.Timestamptz(6)
+  disconnectedAt       DateTime?       @map("disconnected_at") @db.Timestamptz(6)
+  lastVerifiedAt       DateTime?       @map("last_verified_at") @db.Timestamptz(6)
+  templatesSyncedAt    DateTime?       @map("templates_synced_at") @db.Timestamptz(6)
+  /// WhatsApp refuses to list this account's templates (Meta's developer test accounts), so
+  /// admins add them by hand. Set and cleared by template sync.
+  templatesNotListable Boolean         @default(false) @map("templates_not_listable")
+  /// Last fetch of Meta's own cost figures (pricing_analytics), and why it failed if it did.
+  billingSyncedAt      DateTime?       @map("billing_synced_at") @db.Timestamptz(6)
+  billingSyncError     String?         @map("billing_sync_error")
+  createdAt            DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business       Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  templates      MessageTemplate[]
+  campaigns      Campaign[]
+  messages       Message[]
+  webhookEvents  WebhookEvent[]
+  messageCharges MessageCharge[]
+  billingActuals BillingActual[]
+
+  @@index([businessId])
+  @@map("whatsapp_accounts")
+}
+
+model MessageTemplate {
+  id                 String           @id @default(uuid(7)) @db.Uuid
+  businessId         String           @map("business_id") @db.Uuid
+  whatsappAccountId  String           @map("whatsapp_account_id") @db.Uuid
+  providerTemplateId String           @map("provider_template_id")
+  name               String
+  language           String
+  category           TemplateCategory
+  status             TemplateStatus
+  /// Status exactly as Meta reported it (e.g. IN_APPEAL), for display.
+  providerStatus     String           @map("provider_status")
+  /// header/body/footer/buttons as returned by Meta.
+  components         Json
+  /// "positional" ({{1}}) or "named" ({{first_name}}).
+  parameterFormat    String           @default("positional") @map("parameter_format")
+  /// Placeholder names in the header and body, in order.
+  variables          String[]
+  /// TEXT, IMAGE, VIDEO, DOCUMENT or LOCATION; NULL when there is no header.
+  headerFormat       String?          @map("header_format")
+  rejectedReason     String?          @map("rejected_reason")
+  lastSyncedAt       DateTime         @map("last_synced_at") @db.Timestamptz(6)
+  /// Set when the template was created in this app and sent to Meta for review. Sync then
+  /// checks its status by id, even for accounts whose templates Meta won't list.
+  submittedAt        DateTime?        @map("submitted_at") @db.Timestamptz(6)
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business  Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  account   WhatsAppAccount @relation(fields: [whatsappAccountId], references: [id], onDelete: Cascade)
+  campaigns Campaign[]
+
+  @@unique([whatsappAccountId, name, language])
+  @@index([businessId, status])
+  @@map("message_templates")
+}
+
+// ─── Phase 4: campaigns ──────────────────────────────────────────────────────
+
+enum CampaignStatus {
+  draft
+  scheduled
+  queued
+  sending
+  paused
+  completed
+  cancelled
+  failed
+
+  @@map("campaign_status")
+}
+
+enum RecipientStatus {
+  queued
+  submitting
+  submitted
+  failed
+  skipped
+  cancelled
+
+  @@map("recipient_status")
+}
+
+enum MessageStatus {
+  submitted
+  sent
+  delivered
+  read
+  failed
+
+  @@map("message_status")
+}
+
+model Campaign {
+  id                 String         @id @default(uuid(7)) @db.Uuid
+  businessId         String         @map("business_id") @db.Uuid
+  whatsappAccountId  String         @map("whatsapp_account_id") @db.Uuid
+  templateId         String         @map("template_id") @db.Uuid
+  name               String
+  status             CampaignStatus @default(draft)
+  /// { "body.1": { source: "field", field: "first_name", fallback: "Customer" }, … }
+  variableMapping    Json           @default("{}") @map("variable_mapping")
+  /// Public https link for an image/video/document header (direct Meta accounts).
+  headerMediaUrl     String?        @map("header_media_url")
+  /// { type: "all" } or { type: "groups", groupIds: [] }. Expanded once, at dispatch.
+  audience           Json
+  scheduledAt        DateTime?      @map("scheduled_at") @db.Timestamptz(6)
+  startedAt          DateTime?      @map("started_at") @db.Timestamptz(6)
+  completedAt        DateTime?      @map("completed_at") @db.Timestamptz(6)
+  estimatedCostPaise Int?           @map("estimated_cost_paise")
+  /// Why the system paused or failed the campaign, shown to the business.
+  failureReason      String?        @map("failure_reason")
+  createdByUserId    String?        @map("created_by_user_id") @db.Uuid
+  duplicatedFromId   String?        @map("duplicated_from_id") @db.Uuid
+  /// Counters kept with each recipient transition. They survive contact erasure.
+  recipientCount     Int            @default(0) @map("recipient_count")
+  skippedCount       Int            @default(0) @map("skipped_count")
+  submittedCount     Int            @default(0) @map("submitted_count")
+  failedCount        Int            @default(0) @map("failed_count")
+  cancelledCount     Int            @default(0) @map("cancelled_count")
+  /// From delivery webhooks. Read messages are counted as delivered too.
+  deliveredCount     Int            @default(0) @map("delivered_count")
+  readCount          Int            @default(0) @map("read_count")
+  undeliveredCount   Int            @default(0) @map("undelivered_count")
+  repliedCount       Int            @default(0) @map("replied_count")
+  optedOutCount      Int            @default(0) @map("opted_out_count")
+  createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business   Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  account    WhatsAppAccount     @relation(fields: [whatsappAccountId], references: [id], onDelete: Cascade)
+  template   MessageTemplate     @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  createdBy  User?               @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  recipients CampaignRecipient[]
+  charges    MessageCharge[]
+
+  @@index([businessId, createdAt(sort: Desc)])
+  @@index([status, scheduledAt])
+  @@map("campaigns")
+}
+
+/// One row per contact in the audience. Deleted with the contact (erasure); counters stay on the campaign.
+model CampaignRecipient {
+  id               String          @id @default(uuid(7)) @db.Uuid
+  businessId       String          @map("business_id") @db.Uuid
+  campaignId       String          @map("campaign_id") @db.Uuid
+  contactId        String          @map("contact_id") @db.Uuid
+  /// Snapshot at dispatch.
+  phoneE164        String          @map("phone_e164")
+  /// Resolved template values, keyed like "body.1".
+  variables        Json            @default("{}")
+  status           RecipientStatus
+  /// suppressed | opted_out | no_consent
+  skipReason       String?         @map("skip_reason")
+  attempts         Int             @default(0)
+  lastErrorCode    String?         @map("last_error_code")
+  lastErrorMessage String?         @map("last_error_message")
+  submittedAt      DateTime?       @map("submitted_at") @db.Timestamptz(6)
+  /// First reply from the contact within 7 days of the message.
+  repliedAt        DateTime?       @map("replied_at") @db.Timestamptz(6)
+  /// Latest reply's text (or "[image]" etc. for media) and time. Personal data: cleared 90 days
+  /// after the reply, and deleted with the contact.
+  lastReplyText    String?         @map("last_reply_text") @db.VarChar(1000)
+  lastReplyAt      DateTime?       @map("last_reply_at") @db.Timestamptz(6)
+  createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  campaign Campaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contact  Contact        @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  message  Message?
+  charge   MessageCharge?
+
+  @@unique([campaignId, contactId])
+  @@index([campaignId, status])
+  @@index([businessId, contactId])
+  @@index([lastReplyAt])
+  @@map("campaign_recipients")
+}
+
+/// A message WhatsApp accepted. Delivery/read status arrives with webhooks (Phase 5).
+model Message {
+  id                  String        @id @default(uuid(7)) @db.Uuid
+  businessId          String        @map("business_id") @db.Uuid
+  whatsappAccountId   String        @map("whatsapp_account_id") @db.Uuid
+  campaignRecipientId String?       @unique @map("campaign_recipient_id") @db.Uuid
+  /// wamid… (Meta), mock_… (simulated) or wati-… (our reference; Wati returns no message id).
+  providerMessageId   String        @unique @map("provider_message_id")
+  isSimulated         Boolean       @default(false) @map("is_simulated")
+  status              MessageStatus @default(submitted)
+  /// submitted 1, sent 2, failed 3, delivered 4, read 5. A webhook only moves status up.
+  statusRank          Int           @default(1) @map("status_rank") @db.SmallInt
+  sentAt              DateTime?     @map("sent_at") @db.Timestamptz(6)
+  deliveredAt         DateTime?     @map("delivered_at") @db.Timestamptz(6)
+  readAt              DateTime?     @map("read_at") @db.Timestamptz(6)
+  failedAt            DateTime?     @map("failed_at") @db.Timestamptz(6)
+  /// Meta's pricing category from the status webhook (marketing, utility, …).
+  pricingCategory     String?       @map("pricing_category")
+  errorCode           String?       @map("error_code")
+  errorTitle          String?       @map("error_title")
+  /// Rendered body text, max 1,000 characters.
+  bodyPreview         String?       @map("body_preview")
+  submittedAt         DateTime      @default(now()) @map("submitted_at") @db.Timestamptz(6)
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business  Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  account   WhatsAppAccount    @relation(fields: [whatsappAccountId], references: [id], onDelete: Cascade)
+  recipient CampaignRecipient? @relation(fields: [campaignRecipientId], references: [id], onDelete: Cascade)
+  charge    MessageCharge?
+
+  @@index([businessId, submittedAt])
+  @@index([whatsappAccountId, submittedAt])
+  @@map("messages")
+}
+
+/// One delivery status or inbound message from a WhatsApp webhook (or the simulator). Stored
+/// before processing so a crash loses nothing; dedupeKey drops Meta's retries and duplicates.
+/// Pruned 30 days after processing.
+model WebhookEvent {
+  id                String     @id @default(uuid(7)) @db.Uuid
+  businessId        String     @map("business_id") @db.Uuid
+  whatsappAccountId String     @map("whatsapp_account_id") @db.Uuid
+  provider          WaProvider
+  /// status:<message id>:<status> or msg:<message id>
+  dedupeKey         String     @unique @map("dedupe_key")
+  /// status | message
+  eventType         String     @map("event_type")
+  /// The parsed event (@wa/whatsapp WebhookEvent), not the raw body.
+  payload           Json
+  receivedAt        DateTime   @default(now()) @map("received_at") @db.Timestamptz(6)
+  processedAt       DateTime?  @map("processed_at") @db.Timestamptz(6)
+  /// Why processing gave up, e.g. the message was never found.
+  error             String?
+
+  business Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  account  WhatsAppAccount @relation(fields: [whatsappAccountId], references: [id], onDelete: Cascade)
+
+  @@index([processedAt, receivedAt])
+  @@map("webhook_events")
+}
+
+// ─── Usage & billing ─────────────────────────────────────────────────────────
+
+enum ChargeStatus {
+  /// Accepted by WhatsApp, no delivery report yet: Meta charges only on delivery.
+  pending
+  /// Delivered; Meta charges for it (estimated at the rate card's rate).
+  charged
+  /// Delivered, but Meta reported it as not billable (e.g. a free entry point window).
+  free
+  /// Not delivered: Meta does not charge.
+  not_charged
+  /// Sent from a simulated number: nothing reached WhatsApp.
+  simulated
+
+  @@map("charge_status")
+}
+
+/// Meta's published price per delivered template message to one recipient country, in one
+/// billing currency, from `effectiveFrom` until the next card for the same market and currency.
+/// Platform-wide (not per business) and append-only: add a new card when Meta changes prices,
+/// never edit one that charges already reference.
+model RateCard {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  /// Pricing version shown on charges and exports, e.g. "meta-IN-INR-2026-10-01".
+  version            String   @unique
+  /// Recipient country, ISO-3166 alpha-2.
+  market             String   @db.Char(2)
+  currency           String   @db.Char(3)
+  effectiveFrom      DateTime @map("effective_from") @db.Timestamptz(6)
+  marketingRate      Decimal  @map("marketing_rate") @db.Decimal(12, 6)
+  utilityRate        Decimal  @map("utility_rate") @db.Decimal(12, 6)
+  authenticationRate Decimal  @map("authentication_rate") @db.Decimal(12, 6)
+  /// Where the prices came from (URL or note), for audit.
+  source             String?
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  charges MessageCharge[]
+
+  @@unique([market, currency, effectiveFrom])
+  @@map("rate_cards")
+}
+
+/// The estimated (and, once reconciled, Meta-reported) charge for one campaign message.
+/// A financial record: holds no personal data and survives contact erasure (the message and
+/// recipient links become NULL).
+model MessageCharge {
+  id                  String           @id @default(uuid(7)) @db.Uuid
+  businessId          String           @map("business_id") @db.Uuid
+  whatsappAccountId   String           @map("whatsapp_account_id") @db.Uuid
+  campaignId          String           @map("campaign_id") @db.Uuid
+  messageId           String?          @unique @map("message_id") @db.Uuid
+  campaignRecipientId String?          @unique @map("campaign_recipient_id") @db.Uuid
+  /// The template's category at send; Meta's pricing category from webhooks replaces it.
+  category            TemplateCategory
+  /// Recipient country; NULL when it could not be determined.
+  market              String?          @db.Char(2)
+  /// Pricing version. NULL when no rate card covers the market on the send date.
+  rateCardId          String?          @map("rate_card_id") @db.Uuid
+  currency            String           @default("INR") @db.Char(3)
+  /// Price of one delivered message on that card; NULL without a rate card.
+  rate                Decimal?         @db.Decimal(12, 6)
+  status              ChargeStatus     @default(pending)
+  /// rate when charged, otherwise 0. An estimate, never an invoice amount.
+  estimatedCost       Decimal          @default(0) @map("estimated_cost") @db.Decimal(14, 6)
+  /// From Meta's pricing analytics, set only when Meta's figures for the day match ours exactly.
+  actualCost          Decimal?         @map("actual_cost") @db.Decimal(14, 6)
+  reconciledAt        DateTime?        @map("reconciled_at") @db.Timestamptz(6)
+  sentAt              DateTime         @map("sent_at") @db.Timestamptz(6)
+  /// When delivery was reported: the moment Meta charges.
+  chargedAt           DateTime?        @map("charged_at") @db.Timestamptz(6)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business  Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  account   WhatsAppAccount    @relation(fields: [whatsappAccountId], references: [id], onDelete: Cascade)
+  campaign  Campaign           @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  message   Message?           @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  recipient CampaignRecipient? @relation(fields: [campaignRecipientId], references: [id], onDelete: SetNull)
+  rateCard  RateCard?          @relation(fields: [rateCardId], references: [id], onDelete: Restrict)
+
+  @@index([campaignId, status])
+  @@index([businessId, chargedAt])
+  @@index([whatsappAccountId, chargedAt])
+  @@map("message_charges")
+}
+
+/// Meta's own approximate cost figures for one WhatsApp account, day, pricing category, country
+/// and pricing type, from the pricing_analytics API. The period is Meta's own day boundary. Covers every message on the account,
+/// including ones sent outside this platform. Not an invoice either.
+model BillingActual {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  businessId        String   @map("business_id") @db.Uuid
+  whatsappAccountId String   @map("whatsapp_account_id") @db.Uuid
+  periodStart       DateTime @map("period_start") @db.Timestamptz(6)
+  periodEnd         DateTime @map("period_end") @db.Timestamptz(6)
+  /// Meta's pricing category, lower-cased: marketing, utility, authentication, service, …
+  category          String
+  market            String   @db.VarChar(2)
+  /// regular, free_customer_service, free_entry_point, …
+  pricingType       String   @map("pricing_type")
+  volume            Int
+  cost              Decimal  @db.Decimal(14, 6)
+  /// The account's billing currency as Meta reported it; NULL if Meta did not say.
+  currency          String?  @db.Char(3)
+  fetchedAt         DateTime @default(now()) @map("fetched_at") @db.Timestamptz(6)
+
+  business Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  account  WhatsAppAccount @relation(fields: [whatsappAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([whatsappAccountId, periodStart, category, market, pricingType])
+  @@index([businessId, periodStart])
+  @@map("billing_actuals")
+}

@@ -1,0 +1,525 @@
+import { config } from 'dotenv';
+import { resolve } from 'node:path';
+import { createPrismaClient, type PrismaClient } from '@wa/db';
+import {
+  MockWhatsAppProvider,
+  createTokenCipher,
+  simulatedStatusEvents,
+  webhookDedupeKey,
+  type WebhookEvent,
+  type WebhookMessageEvent,
+} from '@wa/whatsapp';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sendToRecipient } from '../campaigns/send.processor';
+import {
+  MISSING_MESSAGE_GRACE_MS,
+  MessageNotFoundYetError,
+  OPT_OUT_KEYWORD_SOURCE,
+  processWebhookEvent,
+  storeWebhookEvents,
+  sweepWebhookEvents,
+} from './process.processor';
+
+config({ path: resolve(__dirname, '../../../../.env'), quiet: true });
+const cipher = createTokenCipher(Buffer.alloc(32, 9).toString('base64'));
+let prisma: PrismaClient;
+let businessId: string;
+let account: { id: string; businessId: string; provider: 'mock'; phoneNumberId: string };
+
+const ts = (d = new Date()) => Math.floor(d.getTime() / 1000);
+
+beforeAll(async () => {
+  prisma = createPrismaClient(process.env.DATABASE_URL_TEST!);
+  const biz = await prisma.business.create({
+    data: { name: 'Webhook Test', slug: `webhook-test-${Date.now()}`, category: 'retail' },
+  });
+  businessId = biz.id;
+});
+
+afterAll(async () => {
+  await prisma.business.deleteMany({ where: { slug: { startsWith: 'webhook-test' } } });
+  await prisma.$disconnect();
+});
+
+let n = 0;
+beforeEach(async () => {
+  await prisma.campaign.deleteMany({ where: { businessId } });
+  await prisma.contact.deleteMany({ where: { businessId } });
+  await prisma.suppressionEntry.deleteMany({ where: { businessId } });
+  await prisma.webhookEvent.deleteMany({ where: { businessId } });
+  n += 1;
+  const acc = await prisma.whatsAppAccount.create({
+    data: {
+      businessId,
+      provider: 'mock',
+      wabaId: `8${Date.now()}${n}`,
+      phoneNumberId: `5${Date.now()}${n}`,
+      displayPhoneNumber: '+91 90000 00002',
+      accessTokenEncrypted: cipher.encrypt('EAA-valid-token'),
+      isSimulated: true,
+    },
+  });
+  account = { id: acc.id, businessId, provider: 'mock', phoneNumberId: acc.phoneNumberId };
+});
+
+async function campaign() {
+  const tpl = await prisma.messageTemplate.create({
+    data: {
+      businessId,
+      whatsappAccountId: account.id,
+      providerTemplateId: `t${Math.random()}`,
+      name: `hello_${Math.floor(Math.random() * 1e9)}`,
+      language: 'en',
+      category: 'marketing',
+      status: 'approved',
+      providerStatus: 'APPROVED',
+      components: [{ type: 'BODY', text: 'Hello from the shop' }],
+      variables: [],
+      lastSyncedAt: new Date(),
+    },
+  });
+  return prisma.campaign.create({
+    data: {
+      businessId,
+      whatsappAccountId: account.id,
+      templateId: tpl.id,
+      name: 'Webhook campaign',
+      status: 'sending',
+      audience: { type: 'all' },
+      recipientCount: 1,
+      submittedCount: 1,
+    },
+  });
+}
+
+/** A contact who was sent a campaign message `ageMs` ago. */
+async function sentMessage(phone = '+919876511112', ageMs = 60_000) {
+  const c = await campaign();
+  const contact = await prisma.contact.create({
+    data: {
+      businessId,
+      phoneE164: phone,
+      firstName: 'Asha',
+      marketingConsent: 'opted_in',
+      utilityConsent: 'opted_in',
+    },
+  });
+  const submittedAt = new Date(Date.now() - ageMs);
+  const r = await prisma.campaignRecipient.create({
+    data: {
+      businessId,
+      campaignId: c.id,
+      contactId: contact.id,
+      phoneE164: phone,
+      status: 'submitted',
+      submittedAt,
+    },
+  });
+  const m = await prisma.message.create({
+    data: {
+      businessId,
+      whatsappAccountId: account.id,
+      campaignRecipientId: r.id,
+      providerMessageId: `wamid.${Math.random()}`,
+      submittedAt,
+    },
+  });
+  return { campaign: c, contact, recipient: r, message: m };
+}
+
+const status = (
+  messageId: string,
+  s: 'sent' | 'delivered' | 'read' | 'failed',
+  at = new Date(),
+  extra: object = {},
+): WebhookEvent => ({
+  type: 'status',
+  phoneNumberId: account.phoneNumberId,
+  messageId,
+  status: s,
+  timestamp: ts(at),
+  ...extra,
+});
+
+const inbound = (from: string, text: string | null, at = new Date()): WebhookMessageEvent => ({
+  type: 'message',
+  phoneNumberId: account.phoneNumberId,
+  messageId: `wamid.in.${Math.random()}`,
+  from: from.replace('+', ''),
+  timestamp: ts(at),
+  kind: 'text',
+  text,
+});
+
+/** Stores and processes events in order, like the API + worker do. */
+async function deliver(...events: WebhookEvent[]) {
+  const out = [];
+  for (const event of events) {
+    const [id] = await storeWebhookEvents(prisma, account, [
+      { dedupeKey: webhookDedupeKey(event), event },
+    ]);
+    out.push(id ? await processWebhookEvent(prisma, id) : 'duplicate');
+  }
+  return out;
+}
+
+const counters = (id: string) =>
+  prisma.campaign.findUniqueOrThrow({
+    where: { id },
+    select: {
+      deliveredCount: true,
+      readCount: true,
+      undeliveredCount: true,
+      repliedCount: true,
+      optedOutCount: true,
+    },
+  });
+
+describe('delivery statuses', () => {
+  it('only moves forward, fills timestamps from late events and keeps counters right', async () => {
+    const { campaign: c, message } = await sentMessage();
+    const t0 = new Date(Date.now() - 30_000);
+    const t1 = new Date(Date.now() - 20_000);
+    const t2 = new Date(Date.now() - 10_000);
+    // Read arrives first, then the earlier delivered and sent (Meta does not guarantee order).
+    expect(
+      await deliver(
+        status(message.providerMessageId, 'read', t2, { pricingCategory: 'marketing' }),
+        status(message.providerMessageId, 'delivered', t1),
+        status(message.providerMessageId, 'sent', t0),
+        status(message.providerMessageId, 'read', t2),
+      ),
+    ).toEqual(['applied', 'stale', 'stale', 'duplicate']);
+
+    const m = await prisma.message.findUniqueOrThrow({ where: { id: message.id } });
+    expect(m).toMatchObject({ status: 'read', statusRank: 5, pricingCategory: 'marketing' });
+    expect(m.sentAt?.getTime()).toBe(ts(t0) * 1000);
+    expect(m.readAt?.getTime()).toBe(ts(t2) * 1000);
+    // The read event implied delivery at t2; the late delivered event moved it to t1.
+    expect(m.deliveredAt?.getTime()).toBe(ts(t1) * 1000);
+    expect(await counters(c.id)).toMatchObject({ deliveredCount: 1, readCount: 1 });
+  });
+
+  it('counts a failure as undelivered until a later delivery report overrides it', async () => {
+    const { campaign: c, message } = await sentMessage();
+    await deliver(
+      status(message.providerMessageId, 'sent'),
+      status(message.providerMessageId, 'failed', new Date(), {
+        errorCode: 131049,
+        errorTitle: 'Healthy ecosystem',
+      }),
+    );
+    expect(await counters(c.id)).toMatchObject({ deliveredCount: 0, undeliveredCount: 1 });
+    expect(await prisma.message.findUniqueOrThrow({ where: { id: message.id } })).toMatchObject({
+      status: 'failed',
+      errorCode: '131049',
+      errorTitle: 'Healthy ecosystem',
+    });
+
+    await deliver(status(message.providerMessageId, 'delivered'));
+    expect(await counters(c.id)).toMatchObject({ deliveredCount: 1, undeliveredCount: 0 });
+  });
+
+  it('retries a status for a message not stored yet, then gives up after the grace period', async () => {
+    const event = status('wamid.not-yet', 'delivered');
+    const [id] = await storeWebhookEvents(prisma, account, [
+      { dedupeKey: webhookDedupeKey(event), event },
+    ]);
+    await expect(processWebhookEvent(prisma, id!)).rejects.toBeInstanceOf(MessageNotFoundYetError);
+    const later = new Date(Date.now() + MISSING_MESSAGE_GRACE_MS + 1000);
+    expect(await processWebhookEvent(prisma, id!, later)).toBe('unknown_message');
+    const row = await prisma.webhookEvent.findUniqueOrThrow({ where: { id: id! } });
+    expect(row.processedAt).not.toBeNull();
+    expect(row.error).toMatch(/No message/);
+    expect(await processWebhookEvent(prisma, id!)).toBe('already_processed');
+  });
+
+  it("never touches another business's message", async () => {
+    const { message } = await sentMessage();
+    const other = await prisma.business.create({
+      data: { name: 'Other', slug: `webhook-test-other-${Date.now()}`, category: 'retail' },
+    });
+    const otherAcc = await prisma.whatsAppAccount.create({
+      data: {
+        businessId: other.id,
+        provider: 'mock',
+        wabaId: `9${Date.now()}`,
+        phoneNumberId: `4${Date.now()}`,
+        displayPhoneNumber: '+91 90000 00003',
+        isSimulated: true,
+      },
+    });
+    const event = status(message.providerMessageId, 'delivered');
+    const [id] = await storeWebhookEvents(
+      prisma,
+      { id: otherAcc.id, businessId: other.id, provider: 'mock' },
+      [{ dedupeKey: `x:${Math.random()}`, event }],
+    );
+    const later = new Date(Date.now() + MISSING_MESSAGE_GRACE_MS + 1000);
+    expect(await processWebhookEvent(prisma, id!, later)).toBe('unknown_message');
+    expect((await prisma.message.findUniqueOrThrow({ where: { id: message.id } })).status).toBe(
+      'submitted',
+    );
+    await prisma.business.delete({ where: { id: other.id } });
+  });
+});
+
+describe('inbound messages', () => {
+  it('counts the first reply within 7 days once', async () => {
+    const { campaign: c, contact, recipient } = await sentMessage();
+    expect(await deliver(inbound(contact.phoneE164, 'Is the offer valid on Sunday?'))).toEqual([
+      'reply',
+    ]);
+    await deliver(inbound(contact.phoneE164, 'Thanks'));
+    expect(await counters(c.id)).toMatchObject({ repliedCount: 1, optedOutCount: 0 });
+    const r = await prisma.campaignRecipient.findUniqueOrThrow({ where: { id: recipient.id } });
+    expect(r.repliedAt).not.toBeNull();
+    expect(r.lastReplyText).toBe('Thanks');
+  });
+
+  it('keeps the latest reply text, even when webhooks arrive out of order', async () => {
+    const { contact, recipient } = await sentMessage('+919876511114');
+    const reply = () => prisma.campaignRecipient.findUniqueOrThrow({ where: { id: recipient.id } });
+    await deliver(inbound(contact.phoneE164, 'Second'));
+    await deliver(inbound(contact.phoneE164, 'First', new Date(Date.now() - 30_000)));
+    expect((await reply()).lastReplyText).toBe('Second');
+    // Media has no text: show what kind it was.
+    await deliver({ ...inbound(contact.phoneE164, null), kind: 'image' });
+    expect((await reply()).lastReplyText).toBe('[image]');
+  });
+
+  it('does not count a reply to a message older than 7 days', async () => {
+    const { campaign: c, contact } = await sentMessage('+919876511113', 8 * 24 * 3_600_000);
+    expect(await deliver(inbound(contact.phoneE164, 'hello'))).toEqual(['ignored']);
+    expect((await counters(c.id)).repliedCount).toBe(0);
+  });
+
+  it('STOP opts the contact out, records evidence and blocks later sends', async () => {
+    const { campaign: c, contact } = await sentMessage();
+    expect(await deliver(inbound(contact.phoneE164, 'Stop'))).toEqual(['opt_out']);
+    await deliver(inbound(contact.phoneE164, 'STOP'));
+
+    expect(await counters(c.id)).toMatchObject({ repliedCount: 1, optedOutCount: 1 });
+    expect(
+      await prisma.suppressionEntry.findUnique({
+        where: { businessId_phoneE164: { businessId, phoneE164: contact.phoneE164 } },
+      }),
+    ).toMatchObject({ reason: 'opt_out_keyword' });
+    expect(await prisma.contact.findUniqueOrThrow({ where: { id: contact.id } })).toMatchObject({
+      marketingConsent: 'opted_out',
+      utilityConsent: 'opted_out',
+    });
+    const consents = await prisma.contactConsent.findMany({ where: { contactId: contact.id } });
+    expect(consents).toHaveLength(1);
+    expect(consents[0]).toMatchObject({
+      status: 'opted_out',
+      categories: ['marketing', 'utility'],
+      source: OPT_OUT_KEYWORD_SOURCE,
+    });
+    expect(
+      await prisma.auditLog.count({ where: { businessId, action: 'contact.opt_out_keyword' } }),
+    ).toBeGreaterThanOrEqual(1);
+
+    // A later campaign that still has them queued skips them at send time.
+    const next = await campaign();
+    const r = await prisma.campaignRecipient.create({
+      data: {
+        businessId,
+        campaignId: next.id,
+        contactId: contact.id,
+        phoneE164: contact.phoneE164,
+        status: 'queued',
+      },
+    });
+    const outcome = await sendToRecipient(
+      { prisma, providerFor: () => new MockWhatsAppProvider(), cipher },
+      { recipientId: r.id, campaignId: next.id, businessId },
+      { made: 0, max: 5 },
+    );
+    expect(outcome).toBe('skipped');
+  });
+
+  it('adds an unknown number that sends STOP to the opt-out list', async () => {
+    expect(await deliver(inbound('+919876599999', 'unsubscribe'))).toEqual(['opt_out']);
+    expect(
+      await prisma.suppressionEntry.count({ where: { businessId, phoneE164: '+919876599999' } }),
+    ).toBe(1);
+  });
+});
+
+describe('simulator', () => {
+  it('reports delivery for demo sends through the same pipeline', async () => {
+    const c = await campaign();
+    const contact = await prisma.contact.create({
+      data: { businessId, phoneE164: '+919876522220', marketingConsent: 'opted_in' },
+    });
+    const r = await prisma.campaignRecipient.create({
+      data: {
+        businessId,
+        campaignId: c.id,
+        contactId: contact.id,
+        phoneE164: contact.phoneE164,
+        status: 'queued',
+      },
+    });
+    await prisma.campaign.update({ where: { id: c.id }, data: { submittedCount: 0 } });
+    const reported: WebhookEvent[] = [];
+    await sendToRecipient(
+      {
+        prisma,
+        providerFor: () => new MockWhatsAppProvider(),
+        cipher,
+        onSubmitted: async ({ account: a, providerMessageId, to }) => {
+          for (const { event } of simulatedStatusEvents(a.phoneNumberId, providerMessageId, to))
+            reported.push(event);
+        },
+      },
+      { recipientId: r.id, campaignId: c.id, businessId },
+      { made: 0, max: 5 },
+    );
+    expect(reported.map((e) => (e.type === 'status' ? e.status : e.type))).toEqual([
+      'sent',
+      'delivered',
+      'read',
+    ]);
+    expect(await deliver(...reported)).toEqual(['applied', 'applied', 'applied']);
+    expect(await counters(c.id)).toMatchObject({ deliveredCount: 1, readCount: 1 });
+  });
+});
+
+describe('sweep', () => {
+  it('returns events whose job was lost and prunes processed events after 30 days', async () => {
+    const event = inbound('+919876533333', 'hi');
+    const [lost] = await storeWebhookEvents(prisma, account, [
+      { dedupeKey: webhookDedupeKey(event), event },
+    ]);
+    const old = inbound('+919876533334', 'hi');
+    const [done] = await storeWebhookEvents(prisma, account, [
+      { dedupeKey: webhookDedupeKey(old), event: old },
+    ]);
+    await prisma.webhookEvent.update({
+      where: { id: done! },
+      data: { processedAt: new Date(Date.now() - 31 * 24 * 3_600_000) },
+    });
+    const { retry, pruned } = await sweepWebhookEvents(prisma, new Date(Date.now() + 3 * 60_000));
+    expect(retry).toContain(lost);
+    expect(pruned).toBeGreaterThanOrEqual(1);
+    expect(await prisma.webhookEvent.findUnique({ where: { id: done! } })).toBeNull();
+  });
+
+  it('clears reply text 90 days after the reply', async () => {
+    const { recipient: oldOne } = await sentMessage('+919876511115');
+    const { recipient: recent } = await sentMessage('+919876511116');
+    await prisma.campaignRecipient.update({
+      where: { id: oldOne.id },
+      data: { lastReplyText: 'old', lastReplyAt: new Date(Date.now() - 91 * 24 * 3_600_000) },
+    });
+    await prisma.campaignRecipient.update({
+      where: { id: recent.id },
+      data: { lastReplyText: 'recent', lastReplyAt: new Date(Date.now() - 89 * 24 * 3_600_000) },
+    });
+    const { repliesCleared } = await sweepWebhookEvents(prisma);
+    expect(repliesCleared).toBeGreaterThanOrEqual(1);
+    const find = (id: string) => prisma.campaignRecipient.findUniqueOrThrow({ where: { id } });
+    expect(await find(oldOne.id)).toMatchObject({ lastReplyText: null, lastReplyAt: null });
+    expect((await find(recent.id)).lastReplyText).toBe('recent');
+  });
+});
+
+describe('message charges', () => {
+  /** A sent campaign message with a pending charge on the seeded India rate card. */
+  async function charged(phone = '+919876511112') {
+    const sent = await sentMessage(phone);
+    const card = await prisma.rateCard.findFirstOrThrow({
+      where: { market: 'IN', currency: 'INR' },
+      orderBy: { effectiveFrom: 'desc' },
+    });
+    const charge = await prisma.messageCharge.create({
+      data: {
+        businessId,
+        whatsappAccountId: account.id,
+        campaignId: sent.campaign.id,
+        messageId: sent.message.id,
+        campaignRecipientId: sent.recipient.id,
+        category: 'marketing',
+        market: 'IN',
+        rateCardId: card.id,
+        rate: card.marketingRate,
+        sentAt: sent.message.submittedAt,
+      },
+    });
+    return { ...sent, card, charge };
+  }
+  const chargeOf = (id: string) => prisma.messageCharge.findUniqueOrThrow({ where: { id } });
+
+  it('charges a delivered message at the rate card price, once', async () => {
+    const { message, charge, card } = await charged();
+    const t1 = new Date(Date.now() - 5_000);
+    await deliver(
+      status(message.providerMessageId, 'sent'),
+      status(message.providerMessageId, 'delivered', t1, {
+        pricingCategory: 'marketing',
+        billable: true,
+      }),
+      status(message.providerMessageId, 'read'),
+    );
+    const c = await chargeOf(charge.id);
+    expect(c.status).toBe('charged');
+    expect(c.estimatedCost.toString()).toBe(card.marketingRate.toString());
+    expect(c.chargedAt?.getTime()).toBe(ts(t1) * 1000);
+    expect(c.actualCost).toBeNull();
+  });
+
+  it('keeps a message pending until delivery, and never charges a failed one', async () => {
+    const { message, charge } = await charged();
+    await deliver(status(message.providerMessageId, 'sent'));
+    expect(await chargeOf(charge.id)).toMatchObject({ status: 'pending', chargedAt: null });
+
+    await deliver(status(message.providerMessageId, 'failed', new Date(), { errorCode: 131049 }));
+    const c = await chargeOf(charge.id);
+    expect(c.status).toBe('not_charged');
+    expect(c.estimatedCost.toNumber()).toBe(0);
+  });
+
+  it('records Meta’s free messages as free, even when a later read has no pricing', async () => {
+    const { message, charge } = await charged();
+    await deliver(
+      status(message.providerMessageId, 'delivered', new Date(), { billable: false }),
+      status(message.providerMessageId, 'read'),
+    );
+    const c = await chargeOf(charge.id);
+    expect(c.status).toBe('free');
+    expect(c.estimatedCost.toNumber()).toBe(0);
+  });
+
+  it('uses Meta’s pricing category and its rate when it differs from the template’s', async () => {
+    const { message, charge, card } = await charged();
+    await deliver(
+      status(message.providerMessageId, 'delivered', new Date(), {
+        pricingCategory: 'utility',
+        billable: true,
+      }),
+    );
+    const c = await chargeOf(charge.id);
+    expect(c.category).toBe('utility');
+    expect(c.rate?.toString()).toBe(card.utilityRate.toString());
+    expect(c.estimatedCost.toString()).toBe(card.utilityRate.toString());
+  });
+
+  it('never charges messages from a simulated number', async () => {
+    const { message, charge } = await charged();
+    await prisma.messageCharge.update({ where: { id: charge.id }, data: { status: 'simulated' } });
+    await deliver(status(message.providerMessageId, 'delivered', new Date(), { billable: true }));
+    const c = await chargeOf(charge.id);
+    expect(c.status).toBe('simulated');
+    expect(c.estimatedCost.toNumber()).toBe(0);
+  });
+
+  it('keeps the charge, without personal links, when the contact is erased', async () => {
+    const { message, charge, contact } = await charged();
+    await deliver(status(message.providerMessageId, 'delivered', new Date(), { billable: true }));
+    await prisma.contact.delete({ where: { id: contact.id } });
+    const c = await chargeOf(charge.id);
+    expect(c).toMatchObject({ status: 'charged', messageId: null, campaignRecipientId: null });
+  });
+});
