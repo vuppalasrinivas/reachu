@@ -10,7 +10,8 @@ Internet ─▶ Caddy :443 ─┬─ /api/*  ─▶ api :4000 ─┬─▶ Postg
                                                  └─ (internal network only)
 ```
 
-Images are built on your computer and uploaded, so the server only runs the app. About
+Images are built by GitHub Actions on every push to `main` and pulled by the server from GitHub
+Container Registry, so a deploy uploads only a few MB from your computer. About
 $20–25/month in ap-south-1 (t3.small, 30 GB gp3, Elastic IP, S3); on the AWS Free plan it comes out
 of the credits. There is no failover: if the instance fails, restore from the latest S3 dump onto a
 new one (about 30 minutes).
@@ -19,7 +20,7 @@ new one (about 30 minutes).
 | ------------------------- | ------------ | -------------------------------------------------------- |
 | `provision.sh`            | your machine | One-time: creates the AWS resources                      |
 | `setup-server.sh`         | server       | First boot: Docker, AWS CLI, swap, nightly backup cron   |
-| `deploy.sh`               | your machine | Every release: builds HEAD, uploads images + settings     |
+| `deploy.sh`               | your machine | Every release: server pulls HEAD's images, gets settings  |
 | `server-deploy.sh`        | server       | Back up, migrate, restart                                |
 | `backup.sh`               | server       | `pg_dump` to S3                                          |
 | `docker-compose.prod.yml` | server       | The production stack                                     |
@@ -51,12 +52,17 @@ new one (about 30 minutes).
    ```
    Fill in every value (the file explains how to generate each one). Save a copy in a password
    manager.
-4. **Commit** your code: `deploy.sh` ships the committed `HEAD`, not uncommitted changes.
+4. **Commit and push** to `main`: `deploy.sh` deploys the pushed `HEAD`, using the images that the
+   *Docker images* workflow builds for it. After the first run, open the repository's **Packages**
+   (`reachu-api`, `reachu-worker`, `reachu-web`) → Package settings → Change visibility → **Public**,
+   so the server can pull them without a token. They contain no secrets.
 5. **Deploy:**
    ```sh
    infrastructure/aws-ec2/deploy.sh <public-ip>
    ```
-   The first run waits for the server's setup, builds the images and uploads about 450 MB.
+   It waits for the image build on GitHub (about 5–10 minutes), then the server pulls the images.
+   Without GitHub: `BUILD_LOCAL=1 infrastructure/aws-ec2/deploy.sh <public-ip>` builds here and
+   uploads about 450 MB instead.
 6. **Meta:** in the Meta app → WhatsApp → Configuration, set the callback URL to
    `https://<your domain>/api/v1/webhooks/whatsapp` and the verify token to
    `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, then subscribe to `messages`. Add the domain to the app's
@@ -66,8 +72,8 @@ new one (about 30 minutes).
 ## Day to day
 
 ```sh
-# Release: commit, then
-infrastructure/aws-ec2/deploy.sh <public-ip>
+# Release: commit and push, then
+git push origin main && infrastructure/aws-ec2/deploy.sh <public-ip>
 
 # On the server (ssh -i ~/.ssh/reachu.pem ubuntu@<public-ip>)
 cd /opt/reachu/app
