@@ -42,7 +42,8 @@ new one (about 30 minutes).
    ```
    It prints the public IP and the backup bucket name, and saves the SSH key to `~/.ssh/reachu.pem`.
    It is not re-runnable: if it stops halfway, delete what it created before retrying.
-2. **DNS:** add an `A` record for your domain pointing at the public IP. Wait until
+2. **DNS:** add `A` records for the app domain and the bare domain pointing at the public IP
+   (`www` can be a CNAME to the bare domain). Wait until
    `dig +short app.example.com` returns it (Caddy needs it to get the certificate).
 3. **Settings:**
    ```sh
@@ -77,7 +78,12 @@ dc restart worker           # restart one service
 bash infrastructure/aws-ec2/backup.sh   # backup now
 ```
 
-Changing a setting: edit `.env.production` locally and run `deploy.sh` again.
+Changing a setting or the Caddyfile only: edit it, commit (for the Caddyfile), then
+`SKIP_IMAGES=1 infrastructure/aws-ec2/deploy.sh <public-ip>`. It keeps the images on the server, so
+nothing large is uploaded.
+
+The public website (`SITE_DOMAIN`, e.g. `example.com`) serves only the homepage, `/privacy` and
+`/terms`; every other path redirects to the app (`DOMAIN`), and `www.` redirects to the bare domain.
 
 ## Restore a backup
 

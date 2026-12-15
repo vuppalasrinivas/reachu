@@ -10,3 +10,22 @@
 		reverse_proxy web:3000
 	}
 }
+
+# Public website: the marketing pages and their assets. Everything else (login, register,
+# the app, the API) redirects to the app domain, so sessions only ever live on {$DOMAIN}.
+{$SITE_DOMAIN} {
+	encode zstd gzip
+
+	@marketing path / /privacy /privacy/* /terms /terms/* /_next/* /favicon.ico /icon* /apple-icon* /opengraph-image* /twitter-image* /robots.txt /sitemap.xml /manifest.webmanifest *.png *.jpg *.jpeg *.svg *.webp *.ico *.woff2
+	handle @marketing {
+		reverse_proxy web:3000
+	}
+
+	handle {
+		redir https://{$DOMAIN}{uri} 308
+	}
+}
+
+www.{$SITE_DOMAIN} {
+	redir https://{$SITE_DOMAIN}{uri} 308
+}

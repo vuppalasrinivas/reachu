@@ -111,12 +111,14 @@ services:
     logging: *logging
 
   # HTTPS (automatic Let's Encrypt certificates) and routing: /api/* → api, everything else → web.
+  # SITE_DOMAIN serves only the public homepage; see Caddyfile.
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
     ports: ['80:80', '443:443']
     environment:
       DOMAIN: ${DOMAIN}
+      SITE_DOMAIN: ${SITE_DOMAIN:?set SITE_DOMAIN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
