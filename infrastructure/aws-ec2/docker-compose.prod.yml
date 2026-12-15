@@ -1,0 +1,131 @@
+# Production stack for a single server (see README.md in this folder).
+#   docker compose -f infrastructure/aws-ec2/docker-compose.prod.yml --env-file /opt/reachu/.env.production ...
+# Only Caddy is reachable from outside (80/443). Postgres and Redis stay on the internal network.
+name: reachu
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: '5' }
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DATABASE_URL: postgresql://reachu:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/reachu?schema=public
+  REDIS_URL: redis://redis:6379
+  WEB_APP_URL: https://${DOMAIN:?set DOMAIN}
+  TRUST_PROXY_HOPS: 1 # Caddy
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY}
+  MAIL_TRANSPORT: smtp
+  MAIL_FROM: ${MAIL_FROM:?set MAIL_FROM}
+  SMTP_URL: ${SMTP_URL:?set SMTP_URL}
+  WHATSAPP_PROVIDER: meta
+  WHATSAPP_APP_ID: ${WHATSAPP_APP_ID:?set WHATSAPP_APP_ID}
+  WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:?set WHATSAPP_APP_SECRET}
+  WHATSAPP_WEBHOOK_VERIFY_TOKEN: ${WHATSAPP_WEBHOOK_VERIFY_TOKEN:?set WHATSAPP_WEBHOOK_VERIFY_TOKEN}
+  WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID: ${WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:-}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: reachu
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: reachu
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U reachu -d reachu']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # BullMQ loses jobs if Redis evicts keys, so never evict.
+    command: ['redis-server', '--appendonly', 'yes', '--maxmemory-policy', 'noeviction']
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  # One-off: `docker compose ... run --rm migrate`. Not started by `up`.
+  migrate:
+    profiles: [tools]
+    image: reachu-api:latest
+    pull_policy: never
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://reachu:${POSTGRES_PASSWORD}@postgres:5432/reachu?schema=public
+    working_dir: /app/packages/db
+    command: ['npx', 'prisma', 'migrate', 'deploy']
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    image: reachu-api:latest
+    build: { context: ../.., dockerfile: infrastructure/docker/Dockerfile, target: api }
+    restart: unless-stopped
+    environment: *app-env
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://localhost:4000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  worker:
+    image: reachu-worker:latest
+    build: { context: ../.., dockerfile: infrastructure/docker/Dockerfile, target: worker }
+    restart: unless-stopped
+    environment: *app-env
+    stop_grace_period: 60s # let in-flight sends finish
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    logging: *logging
+
+  web:
+    image: reachu-web:latest
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile
+      target: web
+      args: { API_INTERNAL_URL: http://api:4000 }
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+    logging: *logging
+
+  # HTTPS (automatic Let's Encrypt certificates) and routing: /api/* → api, everything else → web.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ['80:80', '443:443']
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api, web]
+    logging: *logging
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  caddy_config:

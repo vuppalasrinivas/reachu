@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# (Re)start Reachu on this machine from images that are already loaded (deploy.sh builds them on
+# your computer and uploads them first). deploy.sh runs this on the server from the app folder.
+# ENV_FILE overrides where the settings are read from (default /opt/reachu/.env.production).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+ENV_FILE=${ENV_FILE:-/opt/reachu/.env.production}
+export ENV_FILE
+dc() { docker compose -f infrastructure/aws-ec2/docker-compose.prod.yml --env-file "$ENV_FILE" "$@"; }
+
+echo "==> Starting Postgres and Redis"
+dc up -d --wait postgres redis
+
+echo "==> Backing up the database before migrating"
+bash infrastructure/aws-ec2/backup.sh
+
+echo "==> Running database migrations"
+dc run --rm migrate
+
+echo "==> Starting the app"
+dc up -d --wait --remove-orphans --no-build
+
+docker image prune -f >/dev/null
+dc ps
+echo "==> Deployed"
