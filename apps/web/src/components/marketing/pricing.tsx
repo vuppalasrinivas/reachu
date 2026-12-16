@@ -1,3 +1,4 @@
+import { PLANS as PLANS_BY_ID, formatPlanPrice } from '@wa/shared';
 import { Check } from 'lucide-react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
@@ -14,12 +15,12 @@ export function Pricing() {
           id="pricing-title"
           eyebrow="Pricing"
           title="Simple plans for every stage"
-          description="Plans and limits are being finalised. Start free today and we’ll tell you before anything changes."
+          description="Start free. Upgrade when you need more contacts or numbers, and cancel any time."
         />
         <ul className="mx-auto mt-14 grid max-w-5xl gap-6 lg:grid-cols-3">
           {PLANS.map((plan) => (
             <li
-              key={plan.name}
+              key={plan.id}
               className={cn(
                 'relative flex flex-col rounded-3xl border bg-white p-7 shadow-sm',
                 plan.highlighted &&
@@ -31,10 +32,12 @@ export function Pricing() {
                   Recommended
                 </span>
               )}
-              <h3 className="text-lg font-semibold">{plan.name}</h3>
+              <h3 className="text-lg font-semibold">{PLANS_BY_ID[plan.id].name}</h3>
               <p className="mt-1 text-sm text-muted-foreground">{plan.audience}</p>
-              <p className="mt-6 text-3xl font-bold tracking-tight">Coming soon</p>
-              <p className="mt-1 text-xs text-muted-foreground">Pricing to be announced</p>
+              <p className="mt-6 text-3xl font-bold tracking-tight">{formatPlanPrice(plan.id)}</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {plan.id === 'starter' ? 'No card needed' : 'per month, billed monthly'}
+              </p>
               <ul className="mt-6 grid gap-3 text-sm">
                 {plan.features.map((f) => (
                   <li key={f} className="flex gap-2.5">
@@ -53,7 +56,7 @@ export function Pricing() {
                   <Link href="/register">{plan.cta.label}</Link>
                 ) : (
                   <a
-                    href={`mailto:${SITE.contactEmail}?subject=${encodeURIComponent(`Reachu ${plan.name} plan`)}`}
+                    href={`mailto:${SITE.contactEmail}?subject=${encodeURIComponent(`Reachu ${PLANS_BY_ID[plan.id].name} plan`)}`}
                   >
                     {plan.cta.label}
                   </a>

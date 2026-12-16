@@ -1,3 +1,4 @@
+import { PLANS as PLANS_BY_ID, type PlanId } from '@wa/shared';
 import {
   BarChart3,
   GraduationCap,
@@ -110,20 +111,24 @@ export const STEPS: { title: string; description: string; icon: LucideIcon }[] =
 ];
 
 export interface Plan {
-  name: string;
+  id: PlanId;
   audience: string;
   features: string[];
   cta: { label: string; href: 'register' | 'contact' };
   highlighted?: boolean;
 }
 
-/** Plan names and contents are placeholders until pricing is decided. No prices on purpose. */
+const contacts = (id: PlanId) =>
+  `Up to ${PLANS_BY_ID[id].limits.contacts.toLocaleString('en-IN')} contacts`;
+
+/** Names, prices and limits come from @wa/shared PLANS, which the app enforces. */
 export const PLANS: Plan[] = [
   {
-    name: 'Starter',
+    id: 'starter',
     audience: 'For trying Reachu with your first campaigns.',
     features: [
       'One WhatsApp number',
+      contacts('starter'),
       'Contacts, groups and CSV import',
       'Campaigns and scheduling',
       'Delivery and reply reports',
@@ -131,20 +136,21 @@ export const PLANS: Plan[] = [
     cta: { label: 'Get started free', href: 'register' },
   },
   {
-    name: 'Growth',
+    id: 'growth',
     audience: 'For businesses that message customers every week.',
-    features: [
-      'Everything in Starter',
-      'Higher contact and campaign limits',
-      'Analytics across campaigns',
-    ],
-    cta: { label: 'Talk to us', href: 'contact' },
+    features: ['Everything in Starter', contacts('growth'), 'Analytics across campaigns'],
+    cta: { label: 'Start free, upgrade any time', href: 'register' },
     highlighted: true,
   },
   {
-    name: 'Business',
+    id: 'business',
     audience: 'For teams running several numbers or brands.',
-    features: ['Everything in Growth', 'Multiple WhatsApp numbers', 'Audit log of every change'],
+    features: [
+      'Everything in Growth',
+      `Up to ${PLANS_BY_ID.business.limits.whatsappNumbers} WhatsApp numbers`,
+      contacts('business'),
+      'Audit log of every change',
+    ],
     cta: { label: 'Talk to us', href: 'contact' },
   },
 ];

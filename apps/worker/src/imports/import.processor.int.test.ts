@@ -246,6 +246,49 @@ describe('processContactImport', () => {
     );
   });
 
+  it('stops at the plan’s contact limit and reports the rows left out', async () => {
+    // Starter allows 500: fill 498, then import 4 new numbers.
+    await prisma.contact.createMany({
+      data: Array.from({ length: 498 }, (_, i) => ({
+        businessId,
+        phoneE164: `+9170000${String(i).padStart(5, '0')}`,
+        countryCode: 'IN',
+      })),
+    });
+    const rows = ['9876543210', '9876543211', '9876543212', '9876543213'].map((p) => ['A', p, '']);
+    const imp = await createImport(rows);
+    await processContactImport(prisma, imp.id, businessId);
+
+    const done = await prisma.contactImport.findUniqueOrThrow({ where: { id: imp.id } });
+    expect(done).toMatchObject({ status: 'completed', createdCount: 2, skippedCount: 2 });
+    const limited = (done.issues as unknown as ImportIssue[]).filter((i) =>
+      i.reason.includes('contact limit'),
+    );
+    expect(limited.map((i) => i.row)).toHaveLength(2);
+    expect(await prisma.contact.count({ where: { businessId } })).toBe(500);
+  });
+
+  it('uses the paid plan’s limit while its subscription is active', async () => {
+    await prisma.contact.createMany({
+      data: Array.from({ length: 500 }, (_, i) => ({
+        businessId,
+        phoneE164: `+9170000${String(i).padStart(5, '0')}`,
+        countryCode: 'IN',
+      })),
+    });
+    await prisma.subscription.create({
+      data: {
+        businessId,
+        plan: 'growth',
+        status: 'active',
+        gatewaySubscriptionId: `reachu_test_${businessId}`,
+      },
+    });
+    const imp = await createImport([['A', '9876543210', '']]);
+    await processContactImport(prisma, imp.id, businessId);
+    expect(await prisma.contact.count({ where: { businessId } })).toBe(501);
+  });
+
   it('is idempotent: re-running a completed import does nothing', async () => {
     const imp = await createImport([['A', '9876543210', '']]);
     await processContactImport(prisma, imp.id, businessId);

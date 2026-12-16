@@ -27,6 +27,7 @@ import {
 } from '@wa/whatsapp';
 import type { Queue } from 'bullmq';
 import { AuditService } from '../audit/audit.service';
+import { PlansService } from '../plans/plans.service';
 import type { AuthUser, RequestContext } from '../common/types';
 import { ENV } from '../config/config.module';
 import type { Env } from '../config/env';
@@ -55,6 +56,7 @@ export class WhatsAppAccountsService {
     @Inject(TEMPLATE_SYNC_QUEUE) private readonly syncQueue: Queue<TemplateSyncJob>,
     @Inject(ENV) private readonly env: Env,
     @Inject(WATI_PROVIDER_FACTORY) private readonly wati: (host: string) => WhatsAppProvider,
+    private readonly plans: PlansService,
   ) {}
 
   config(): WhatsAppConfigDto {
@@ -264,6 +266,11 @@ export class WhatsAppAccountsService {
       disconnectedAt: null,
       lastVerifiedAt: now,
     };
+
+    // Simulated (demo) numbers are free; refreshing a connected number adds nothing.
+    if (input.provider !== 'mock' && (!existing || existing.status === 'disconnected')) {
+      await this.plans.assertCanAdd(businessId, 'whatsappNumbers');
+    }
 
     let account: WhatsAppAccount;
     if (existing) {

@@ -131,6 +131,7 @@ model Business {
   webhookEvents    WebhookEvent[]
   messageCharges   MessageCharge[]
   billingActuals   BillingActual[]
+  subscription     Subscription?
 
   @@map("businesses")
 }
@@ -779,4 +780,51 @@ model BillingActual {
   @@unique([whatsappAccountId, periodStart, category, market, pricingType])
   @@index([businessId, periodStart])
   @@map("billing_actuals")
+}
+
+// ─── Reachu subscription (Cashfree) ──────────────────────────────────────────
+
+enum PaidPlan {
+  growth
+  business
+
+  @@map("paid_plan")
+}
+
+/// Cashfree's subscription states, lower-cased.
+enum SubscriptionStatus {
+  initialized
+  bank_approval_pending
+  active
+  on_hold
+  paused
+  customer_paused
+  cancelled
+  customer_cancelled
+  completed
+  expired
+  link_expired
+  card_expired
+
+  @@map("subscription_status")
+}
+
+/// A business's latest Cashfree subscription for a paid plan. No row means the free Starter plan.
+/// State is copied from Cashfree's API whenever a webhook arrives, never from the browser.
+model Subscription {
+  id                    String             @id @default(uuid(7)) @db.Uuid
+  businessId            String             @unique @map("business_id") @db.Uuid
+  plan                  PaidPlan
+  status                SubscriptionStatus
+  /// Our subscription_id at Cashfree.
+  gatewaySubscriptionId String             @unique @map("gateway_subscription_id")
+  /// Cashfree's next scheduled charge: the paid period ends then. Kept after a cancellation,
+  /// so the plan lasts until the end of the period already paid for.
+  currentPeriodEnd      DateTime?          @map("current_period_end") @db.Timestamptz(6)
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@map("subscriptions")
 }

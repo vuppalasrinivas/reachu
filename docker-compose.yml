@@ -17,6 +17,10 @@ x-app-env: &app-env
   WHATSAPP_APP_ID: ${WHATSAPP_APP_ID:-}
   WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
   WHATSAPP_WEBHOOK_VERIFY_TOKEN: ${WHATSAPP_WEBHOOK_VERIFY_TOKEN:-}
+  # Cashfree test keys from .env switch paid plans on (sandbox: no real money).
+  CASHFREE_CLIENT_ID: ${CASHFREE_CLIENT_ID:-}
+  CASHFREE_CLIENT_SECRET: ${CASHFREE_CLIENT_SECRET:-}
+  CASHFREE_ENV: ${CASHFREE_ENV:-sandbox}
 
 services:
   postgres:

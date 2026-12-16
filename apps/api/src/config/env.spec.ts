@@ -53,6 +53,21 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ ...base, ENCRYPTION_KEY: 'too-short' })).toThrow(/ENCRYPTION_KEY/);
   });
 
+  it('accepts Cashfree keys only in pairs, and treats empty values as unset', () => {
+    const cashfree = { CASHFREE_CLIENT_ID: 'cf_id', CASHFREE_CLIENT_SECRET: 'cf_secret' };
+    expect(loadEnv({ ...base, ...cashfree })).toMatchObject({
+      ...cashfree,
+      CASHFREE_ENV: 'sandbox',
+    });
+    expect(() => loadEnv({ ...base, CASHFREE_CLIENT_ID: 'cf_id' })).toThrow(
+      /CASHFREE_CLIENT_SECRET/,
+    );
+    expect(() => loadEnv({ ...base, ...cashfree, CASHFREE_ENV: 'live' })).toThrow(/CASHFREE_ENV/);
+    // Docker Compose passes unset values as empty strings.
+    const empty = { CASHFREE_CLIENT_ID: '', CASHFREE_CLIENT_SECRET: '' };
+    expect(loadEnv({ ...base, ...empty }).CASHFREE_CLIENT_ID).toBeUndefined();
+  });
+
   it('reports missing variables', () => {
     expect(() => loadEnv({})).toThrow(/DATABASE_URL/);
   });

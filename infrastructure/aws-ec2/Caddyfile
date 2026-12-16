@@ -16,7 +16,7 @@
 {$SITE_DOMAIN} {
 	encode zstd gzip
 
-	@marketing path / /privacy /privacy/* /terms /terms/* /_next/* /favicon.ico /icon* /apple-icon* /opengraph-image* /twitter-image* /robots.txt /sitemap.xml /manifest.webmanifest *.png *.jpg *.jpeg *.svg *.webp *.ico *.woff2
+	@marketing path / /privacy /privacy/* /terms /terms/* /refund-policy /_next/* /favicon.ico /icon* /apple-icon* /opengraph-image* /twitter-image* /robots.txt /sitemap.xml /manifest.webmanifest *.png *.jpg *.jpeg *.svg *.webp *.ico *.woff2
 	handle @marketing {
 		reverse_proxy web:3000
 	}

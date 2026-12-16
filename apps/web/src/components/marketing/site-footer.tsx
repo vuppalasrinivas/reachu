@@ -25,6 +25,7 @@ const COLUMNS = [
     links: [
       { label: 'Privacy Policy', href: '/privacy' },
       { label: 'Terms', href: '/terms' },
+      { label: 'Refunds & Cancellation', href: '/refund-policy' },
     ],
   },
 ];

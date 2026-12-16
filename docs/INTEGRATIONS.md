@@ -9,7 +9,7 @@
 | Email (SMTP)            | `MAIL_TRANSPORT=console` (logs reset links)   | SES / any SMTP              | worker                                                                                      |
 | AWS S3                  | not used yet (imports are staged in Postgres) | S3 bucket, private, SSE-S3  | uploaded header media and large exports (later; campaigns take a public https link for now) |
 | Meta WhatsApp Cloud API | `WHATSAPP_PROVIDER=mock`                      | `WHATSAPP_PROVIDER=meta`    | api (connect/verify), worker (send, sync)                                                   |
-| Razorpay                | not used                                      | Phase 2 billing             | api                                                                                         |
+| Cashfree Subscriptions  | `CASHFREE_ENV=sandbox` with test keys, or off | `CASHFREE_ENV=production`   | api (Reachu's own plans: checkout, webhook, cancel), web (checkout script)                  |
 
 ## Meta WhatsApp Cloud API
 
@@ -125,10 +125,10 @@ Meta retries a webhook that doesn't get `200` and may deliver events late, twice
 
 ## npm packages (main)
 
-| Area    | Packages                                                                                                                                                                       |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| API     | `@nestjs/*`, `@prisma/client`, `@prisma/adapter-pg`, `argon2`, `cookie-parser`, `helmet`, `@nestjs/throttler`, `bullmq`, `zod`                                                 |
-| Worker  | `bullmq`, `ioredis`, `pino`                                                                                                                                                    |
-| Web     | `next`, `react`, `tailwindcss`, `react-hook-form`, `@hookform/resolvers`, `zod`, `lucide-react`, `sonner`, Radix primitives (shadcn/ui)                                        |
-| Later   | `libphonenumber-js` (Phase 2), `papaparse`, `exceljs` (Phase 2), `@aws-sdk/client-s3` (Phase 2), `razorpay` (billing). Charts are plain HTML/CSS, so there is no chart library |
-| Tooling | `typescript`, `eslint`, `prettier`, `jest`/`vitest`, `supertest`                                                                                                               |
+| Area    | Packages                                                                                                                                                                                                             |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| API     | `@nestjs/*`, `@prisma/client`, `@prisma/adapter-pg`, `argon2`, `cookie-parser`, `helmet`, `@nestjs/throttler`, `bullmq`, `zod`                                                                                       |
+| Worker  | `bullmq`, `ioredis`, `pino`                                                                                                                                                                                          |
+| Web     | `next`, `react`, `tailwindcss`, `react-hook-form`, `@hookform/resolvers`, `zod`, `lucide-react`, `sonner`, Radix primitives (shadcn/ui)                                                                              |
+| Later   | `libphonenumber-js` (Phase 2), `papaparse`, `exceljs` (Phase 2), `@aws-sdk/client-s3` (Phase 2), Cashfree is called over plain `fetch`, with no SDK package. Charts are plain HTML/CSS, so there is no chart library |
+| Tooling | `typescript`, `eslint`, `prettier`, `jest`/`vitest`, `supertest`                                                                                                                                                     |

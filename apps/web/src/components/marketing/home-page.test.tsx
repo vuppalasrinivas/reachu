@@ -33,11 +33,13 @@ describe('HomePage', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows plans without inventing prices or customer numbers', () => {
+  it('shows the plans’ prices and limits without inventing customer numbers', () => {
     const { container } = render(<HomePage />);
     const pricing = within(container.querySelector('#pricing') as HTMLElement);
-    expect(pricing.getAllByText('Coming soon')).toHaveLength(3);
-    expect(container.textContent).not.toMatch(/₹|Rs\.?\s?\d|\$\d/);
+    expect(pricing.getByText('Free')).toBeInTheDocument();
+    expect(pricing.getByText('₹999')).toBeInTheDocument();
+    expect(pricing.getByText('₹2,999')).toBeInTheDocument();
+    expect(pricing.getByText('Up to 500 contacts')).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/thousands of businesses/i);
   });
 

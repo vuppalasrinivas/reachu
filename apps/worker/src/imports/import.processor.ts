@@ -6,7 +6,7 @@ import {
   type Prisma,
   type PrismaClient,
 } from '@wa/db';
-import type { CommitImportInput, ImportIssue } from '@wa/shared';
+import { PLANS, effectivePlan, type CommitImportInput, type ImportIssue } from '@wa/shared';
 import { prepareRows, type Candidate } from './prepare';
 
 const CHUNK = 500;
@@ -166,6 +166,18 @@ async function applyChunk(prisma: PrismaClient, ctx: ChunkContext): Promise<void
     toCreate.push({ ...c, suppressed: isSuppressed });
   }
 
+  // New contacts past the plan's limit are left out and reported; updates are unaffected.
+  const room = await contactRoom(prisma, businessId);
+  for (const c of toCreate.splice(room)) {
+    counts.skipped++;
+    issues.push({
+      row: c.row,
+      value: c.e164,
+      reason: 'Not imported: your plan’s contact limit is reached. Upgrade to add more.',
+      kind: 'skipped',
+    });
+  }
+
   await prisma.$transaction(async (tx) => {
     const now = new Date();
     const created = toCreate.length
@@ -268,4 +280,16 @@ export async function markImportFailed(prisma: PrismaClient, importId: string): 
       failureReason: 'The import could not be completed. Please try again or contact support.',
     },
   });
+}
+
+/** How many more contacts the business's plan allows. */
+async function contactRoom(prisma: PrismaClient, businessId: string): Promise<number> {
+  const [subscription, used] = await Promise.all([
+    prisma.subscription.findUnique({
+      where: { businessId },
+      select: { plan: true, status: true, currentPeriodEnd: true },
+    }),
+    prisma.contact.count({ where: { businessId } }),
+  ]);
+  return Math.max(0, PLANS[effectivePlan(subscription)].limits.contacts - used);
 }

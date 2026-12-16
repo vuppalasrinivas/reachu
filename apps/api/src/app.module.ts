@@ -9,6 +9,7 @@ import { BusinessesModule } from './businesses/businesses.module';
 import { CampaignsModule } from './campaigns/campaigns.module';
 import { ContactsModule } from './contacts/contacts.module';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { PlansModule } from './plans/plans.module';
 import { UsersModule } from './users/users.module';
 import { WebhooksModule } from './webhooks/webhooks.controller';
 import { WhatsAppModule } from './whatsapp/whatsapp.module';
@@ -45,6 +46,7 @@ import { QueueModule } from './queue/queue.module';
     WebhooksModule,
     AnalyticsModule,
     BillingModule,
+    PlansModule,
   ],
   controllers: [HealthController],
   providers: [

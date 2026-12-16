@@ -22,6 +22,7 @@ import type {
   UpdateContactInput,
 } from '@wa/shared';
 import { AuditService } from '../audit/audit.service';
+import { PlansService } from '../plans/plans.service';
 import { pageArgs, paginated } from '../common/pagination';
 import type { AuthUser, RequestContext } from '../common/types';
 import { requirePhone } from '../common/utils/phone';
@@ -43,6 +44,7 @@ export class ContactsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly plans: PlansService,
   ) {}
 
   where(businessId: string, f: ContactFilters): Prisma.ContactWhereInput {
@@ -101,6 +103,7 @@ export class ContactsService {
     const phone = requirePhone(input.phone, input.defaultCountry);
     await this.assertPhoneFree(businessId, phone.e164);
     if (input.groupIds?.length) await this.assertGroups(businessId, input.groupIds);
+    await this.plans.assertCanAdd(businessId, 'contacts');
 
     const suppressed = await this.isSuppressed(businessId, phone.e164);
     if (suppressed && input.consent.status === 'opted_in') {

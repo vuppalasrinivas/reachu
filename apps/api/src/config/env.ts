@@ -1,6 +1,13 @@
 import { refineWhatsAppEnv, whatsappEnvShape } from '@wa/whatsapp';
 import { z } from 'zod';
 
+/** Unset or empty (Docker Compose passes unset values as "") both mean not set. */
+const optional = z
+  .string()
+  .trim()
+  .optional()
+  .transform((v) => v || undefined);
+
 const booleanString = z.enum(['true', 'false']).transform((v) => v === 'true');
 
 export const envSchema = z
@@ -20,9 +27,22 @@ export const envSchema = z
     /** Number of reverse-proxy hops in front of the API (Next.js rewrite / load balancer). */
     TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(1),
     ...whatsappEnvShape,
+    /** Cashfree subscriptions. Both keys, or neither (paid plans then unavailable). */
+    CASHFREE_CLIENT_ID: optional,
+    /** Also signs Cashfree's webhooks. */
+    CASHFREE_CLIENT_SECRET: optional,
+    CASHFREE_ENV: z.enum(['sandbox', 'production']).default('sandbox'),
   })
   .superRefine((env, ctx) => {
     refineWhatsAppEnv(env, ctx);
+    if (Boolean(env.CASHFREE_CLIENT_ID) !== Boolean(env.CASHFREE_CLIENT_SECRET)) {
+      const missing = env.CASHFREE_CLIENT_ID ? 'CASHFREE_CLIENT_SECRET' : 'CASHFREE_CLIENT_ID';
+      ctx.addIssue({
+        code: 'custom',
+        path: [missing],
+        message: 'Set both Cashfree keys, or neither',
+      });
+    }
     if (env.NODE_ENV === 'production' && env.JWT_SECRET.startsWith('change-me')) {
       ctx.addIssue({
         code: 'custom',

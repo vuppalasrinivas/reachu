@@ -74,6 +74,9 @@ const ACTION_LABELS: Record<string, string> = {
   'billing.export': 'Exported the cost report',
   'billing.campaign_export': 'Exported a campaign cost report',
   'billing.sync_requested': 'Refreshed Meta cost figures',
+  'billing.subscription_started': 'Started a plan upgrade',
+  'billing.subscription_cancelled': 'Cancelled the plan',
+  'billing.subscription_updated': 'Plan status changed (Cashfree)',
   'audit_log.export': 'Exported the audit log',
 };
 

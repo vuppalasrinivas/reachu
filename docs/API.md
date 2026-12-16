@@ -227,9 +227,22 @@ Every `CampaignDto` (list and detail) also has `cost: { currency, estimated, cha
 
 `area` is an action prefix (`auth`, `contact`, `campaign`, … see `AUDIT_AREAS`). `from` (inclusive) and `to` (exclusive) are ISO timestamps with an offset. Only the caller's business is visible; actions recorded without a business (failed sign-in, sign-out, password reset) are not listed. Entries are kept for 365 days.
 
+### Plans (Cashfree)
+
+Reachu's own plans, separate from Meta's message charges. Prices and limits live in `@wa/shared` `PLANS`.
+
+| Method   | Path                           | Role   | Description                                                                                                                                                                                                         |
+| -------- | ------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET      | `/billing/plan`                | member | `{ plan, limits, usage, subscription, paymentsMode }`. While a checkout is unfinished, re-reads the subscription from Cashfree                                                                                      |
+| POST     | `/billing/subscription`        | owner  | `{ plan: growth \| business }` → `{ sessionId, mode }` for Cashfree's JS checkout (5/min). Needs the business phone; `409` while a paid plan is live or a cancelled one is still paid for                           |
+| POST     | `/billing/subscription/cancel` | owner  | Cancels at Cashfree now. The plan lasts until `currentPeriodEnd` if a monthly charge succeeded, otherwise Starter applies at once (5/min). A customer cancelling from their bank or UPI app is treated the same way |
+| GET/POST | `/billing/subscription/return` | public | Cashfree's `return_url`: `303` to `/plan`, so a cross-site form POST becomes a GET that carries the session cookie. Reads nothing from the request                                                                  |
+| POST     | `/webhooks/cashfree`           | public | Verifies `x-webhook-signature` (Base64 HMAC-SHA256 of `x-webhook-timestamp` + raw body, keyed with `CASHFREE_CLIENT_SECRET`), then re-reads the subscription from Cashfree; `403` if the signature is wrong         |
+
+Limits are enforced when a contact is added (`403`), an import runs (rows past the limit are skipped and listed) and a WhatsApp number is connected or reconnected (`403`; simulated numbers are free).
+
 ### Later: settings & billing
 
-| Method    | Path                                 | Description                                                                           |
-| --------- | ------------------------------------ | ------------------------------------------------------------------------------------- |
-| GET/PATCH | `/users/me/notification-preferences` |                                                                                       |
-| GET       | `/billing/subscription`              | Razorpay plans (later): Reachu's own subscription, separate from Meta message charges |
+| Method    | Path                                 | Description |
+| --------- | ------------------------------------ | ----------- |
+| GET/PATCH | `/users/me/notification-preferences` |             |

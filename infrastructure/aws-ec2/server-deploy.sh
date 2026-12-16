@@ -21,6 +21,13 @@ dc run --rm migrate
 echo "==> Starting the app"
 dc up -d --wait --remove-orphans --no-build
 
+# Caddy keeps the Caddyfile it started with (the app folder is replaced on every deploy), so
+# restart it when the routes changed. That drops connections for a second; otherwise skip it.
+if ! dc exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - infrastructure/aws-ec2/Caddyfile; then
+  echo "==> Caddyfile changed: restarting Caddy"
+  dc up -d --wait --force-recreate --no-deps caddy
+fi
+
 docker image prune -f >/dev/null
 dc ps
 echo "==> Deployed"

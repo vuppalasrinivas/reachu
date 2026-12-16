@@ -1,6 +1,7 @@
 import {
   BarChart3,
   CalendarClock,
+  CreditCard,
   FileText,
   IndianRupee,
   LayoutDashboard,
@@ -31,6 +32,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/scheduled-campaigns', label: 'Scheduled Campaigns', icon: CalendarClock },
   { href: '/analytics', label: 'Analytics', icon: BarChart3 },
   { href: '/billing', label: 'Usage & Billing', icon: IndianRupee },
+  { href: '/plan', label: 'Plan', icon: CreditCard },
   { href: '/whatsapp-accounts', label: 'WhatsApp Accounts', icon: Smartphone },
   { href: '/settings', label: 'Business Settings', icon: Settings },
   { href: '/audit-log', label: 'Audit Log', icon: ScrollText, adminOnly: true },

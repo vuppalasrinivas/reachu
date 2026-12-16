@@ -17,3 +17,7 @@ process.env.WHATSAPP_PROVIDER = 'mock';
 process.env.WHATSAPP_APP_ID = 'e2e-app';
 process.env.WHATSAPP_APP_SECRET = 'e2e-app-secret';
 process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN = 'e2e-verify-token-0123456789';
+// Cashfree is replaced by a fake in tests; these switch paid plans on and sign webhooks.
+process.env.CASHFREE_CLIENT_ID = 'cf-e2e-client';
+process.env.CASHFREE_CLIENT_SECRET = 'cf-e2e-client-secret';
+process.env.CASHFREE_ENV = 'sandbox';
