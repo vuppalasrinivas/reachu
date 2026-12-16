@@ -8,6 +8,7 @@ import {
   Headers,
   HttpCode,
   Inject,
+  Logger,
   Module,
   Post,
   Req,
@@ -30,6 +31,7 @@ import type { AuthUser, RequestContext } from '../common/types';
 import { ENV } from '../config/config.module';
 import type { Env } from '../config/env';
 import { CashfreeClient, verifyCashfreeSignature } from './cashfree';
+import { createHmac } from 'node:crypto';
 import { CASHFREE, PlansService } from './plans.service';
 
 /** Reachu plan and subscription. Every member sees the plan; only owners pay or cancel. */
@@ -86,6 +88,8 @@ export class PlansController {
 @SkipThrottle()
 @Controller('webhooks')
 export class CashfreeWebhookController {
+  private readonly logger = new Logger(CashfreeWebhookController.name);
+
   constructor(
     private readonly plans: PlansService,
     @Inject(ENV) private readonly env: Env,
@@ -104,13 +108,40 @@ export class CashfreeWebhookController {
       !req.rawBody ||
       !verifyCashfreeSignature(req.rawBody, timestamp, signature, secret)
     ) {
+      this.logger.warn(
+        `Rejected a Cashfree webhook: ${rejection(req.rawBody, timestamp, signature, secret)}`,
+      );
       throw new ForbiddenException('Invalid webhook signature');
     }
+    const type = (req.body as { type?: unknown } | null)?.type;
     const id = subscriptionIdOf(req.body);
+    this.logger.log(`Cashfree webhook ${String(type)} for ${id ?? 'no subscription id'}`);
     // Events without a subscription are acknowledged and ignored.
     if (id) await this.plans.onWebhook(id);
     return { ok: true };
   }
+}
+
+/** Why a webhook was refused, for the log. Never includes the secret or the signature. */
+function rejection(
+  rawBody: Buffer | undefined,
+  timestamp: string | undefined,
+  signature: string | undefined,
+  secret: string | undefined,
+): string {
+  if (!secret) return 'CASHFREE_CLIENT_SECRET is not set';
+  if (!rawBody) return 'no raw body';
+  if (!timestamp || !signature) {
+    return `missing ${[!timestamp && 'x-webhook-timestamp', !signature && 'x-webhook-signature'].filter(Boolean).join(' and ')}`;
+  }
+  // Cashfree documents two signing forms; say whether the other one matches, to settle which.
+  const dotted = createHmac('sha256', secret)
+    .update(`${timestamp}.`)
+    .update(rawBody)
+    .digest('base64');
+  return dotted === signature
+    ? 'signature matches the "timestamp.body" form, not "timestamp+body"'
+    : `signature does not match (${rawBody.length} bytes)`;
 }
 
 /** Where Cashfree's subscription webhooks carry our subscription_id, by event and version. */

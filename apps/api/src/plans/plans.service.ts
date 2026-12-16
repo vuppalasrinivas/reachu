@@ -212,7 +212,11 @@ export class PlansService {
    */
   async onWebhook(gatewaySubscriptionId: string): Promise<void> {
     const row = await this.prisma.subscription.findUnique({ where: { gatewaySubscriptionId } });
-    if (!row) return; // An older subscription that a newer checkout replaced, or not ours.
+    if (!row) {
+      // An older subscription that a newer checkout replaced, or not ours.
+      this.logger.log(`Webhook for unknown subscription ${gatewaySubscriptionId}: ignored`);
+      return;
+    }
     await this.sync(row);
   }
 

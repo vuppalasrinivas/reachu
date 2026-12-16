@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createHmac } from 'node:crypto';
@@ -346,6 +347,30 @@ describe('Plans (e2e)', () => {
       expect(res.status).toBe(303);
       expect(res.headers.location).toBe('http://localhost:3000/plan');
     }
+  });
+
+  it('logs why a webhook was refused, naming the other signing form when it matches', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const body = JSON.stringify({ data: { subscription_details: { subscription_id: 'x' } } });
+    const timestamp = String(Date.now());
+    const dotted = createHmac('sha256', process.env.CASHFREE_CLIENT_SECRET!)
+      .update(`${timestamp}.${body}`)
+      .digest('base64');
+    await request(app.getHttpServer())
+      .post('/api/v1/webhooks/cashfree')
+      .set('Content-Type', 'application/json')
+      .set('x-webhook-timestamp', timestamp)
+      .set('x-webhook-signature', dotted)
+      .send(body)
+      .expect(403);
+    await request(app.getHttpServer()).post('/api/v1/webhooks/cashfree').send({}).expect(403);
+    const messages = warn.mock.calls.map((c) => String(c[0]));
+    expect(messages).toContainEqual(expect.stringMatching(/matches the "timestamp\.body" form/));
+    expect(messages).toContainEqual(
+      expect.stringMatching(/missing x-webhook-timestamp and x-webhook-signature/),
+    );
+    expect(messages.join(' ')).not.toContain(process.env.CASHFREE_CLIENT_SECRET!);
+    warn.mockRestore();
   });
 
   it('acknowledges webhooks for unknown subscriptions without changing anything', async () => {
