@@ -232,11 +232,76 @@ Architecture review:
 3. Observability: structured logs, error tracking (Sentry), BullMQ dashboard (admin-only)
 4. CI: lint, typecheck, test, build, docker images
 5. IaC and deployment (ECS/Render), migrations step, backups, runbooks
-6. Billing (Razorpay subscriptions) and subscription settings
+6. Billing (Cashfree subscriptions) and subscription settings: plans, limits, checkout, webhook and cancel done; verify in Cashfree's sandbox before going live
+
+## Before launch: outside approvals (start now, they take weeks)
+
+- [ ] Meta business verification and Tech Provider status, so customers can connect with Embedded Signup
+- [ ] Cashfree KYC, settlement bank account and production keys; then test webhooks on app.reachu.online in sandbox (signature key and format are still unverified)
+- [ ] Amazon SES production access (sending is limited to verified addresses until then)
+- [ ] Privacy policy, terms and refund policy reviewed by a lawyer; business address on the website (payment gateways ask for it)
+- [ ] Rotate the SES SMTP password (it was shared in chat during setup)
+
+## Phase 7: Team & notifications (month 1)
+
+- [ ] Team invites: owners and admins invite by email with a role; accept link (single-use, expiring); change role; remove member; audit-logged
+- [ ] Email notifications: campaign finished or paused, template approved or rejected, payment failed, plan ending
+- [ ] Handle Meta's `message_template_status_update` webhook so template decisions arrive without a manual sync
+- [ ] START keyword: re-subscribe after STOP, recorded as consent evidence
+
+## Phase 8: Shared inbox (months 2–3)
+
+- [ ] Store inbound messages as conversations per contact (beyond the 30-day `webhook_events` window)
+- [ ] Inbox page: conversation list, unread counts, message thread, contact details beside it
+- [ ] Reply as free-form text inside the 24-hour customer service window; template message outside it
+- [ ] Assign conversations to team members; open, pending and closed states
+- [ ] Media in and out (images, documents), stored in S3
+
+## Phase 9: Automation & growth tools (month 3)
+
+- [ ] Keyword auto-replies and a welcome message for first-time contacts
+- [ ] Simple reply flows (buttons → next message)
+- [ ] Drip campaigns: a sequence of templates on a schedule after a contact joins a group
+- [ ] Opt-in tools that record consent automatically: website WhatsApp button, QR code, opt-in link (wa.me with a keyword)
+- [ ] Click tracking for button links (short links with per-campaign counts)
+- [ ] Segments by attributes and tags; follow-up audiences (read but no reply, clicked, did not click)
+- [ ] Upload header images and documents to S3 instead of pasting a public link
+
+## Phase 10: Integrations & API (month 4)
+
+- [ ] Shopify: order confirmation and shipping updates, abandoned-cart reminders, customers synced as contacts
+- [ ] WooCommerce: the same events through its webhooks
+- [ ] Google Sheets: import and keep contacts in sync
+- [ ] Public API with per-business API keys (send a template, add a contact) and outgoing webhooks (delivery, reply, opt-out)
+
+## Phase 11: Running the business (month 5)
+
+- [ ] Platform admin console (Reachu staff only): businesses, plans, usage, payments, suspend or unsuspend
+- [ ] GST invoices for Reachu plans, emailed after each payment; decide on a free trial
+- [ ] DPDP Act: account and business deletion, data export, named grievance contact, consent notice in sign-up
+- [ ] Real privacy policy and terms pages (replace the placeholders)
+- [ ] Hindi UI (and other languages if customers ask)
+- [ ] Several businesses per user in the UI (the schema already supports it)
+
+## Phase 12: Launch hardening (month 6)
+
+- [ ] Run lint, typecheck and tests in GitHub Actions before images are built (today images are built without tests)
+- [ ] Error tracking (Sentry) and uptime alerts
+- [ ] Restore a backup from S3 into a scratch database, and write down the steps
+- [ ] Security review (OWASP ASVS L2), dependency audit, secret scanning
+- [ ] Load test the send pipeline at 10,000 recipients; add analytics roll-ups if needed
+- [ ] Rate-limit the webhook endpoints at the edge; move throttling to Redis before running several API instances
+- [ ] Beta with a few businesses, then switch Cashfree, Meta and SES to live
+
+## Later
+
+- WhatsApp Flows (forms inside chat), product catalogue messages, payments inside WhatsApp
+- Click-to-WhatsApp ads attribution
+- Mobile app or installable web app
+- AI help writing templates and replies
 
 ## Open questions for product
 
 - Can a user belong to several businesses in the UI from day one, or is it one business per user at first? (The schema supports many; the UI uses the first.)
-- Pricing plans and whether message costs are passed through or bundled.
-- Email provider choice for production (SES vs SMTP vendor).
+- Pricing plans: example prices (Starter free, Growth ₹999, Business ₹2,999 a month) are in `packages/shared/src/plans.ts`; confirm them, and whether they include GST. Message costs stay with Meta.
 - Hindi and regional-language UI requirements.
