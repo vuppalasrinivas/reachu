@@ -1,10 +1,12 @@
 import { audiencePage, type PrismaClient } from '@wa/db';
 import {
+  campaignFailedNotice,
   consentCategoryFor,
   resolveVariables,
   type CampaignAudience,
   type VariableMapping,
 } from '@wa/shared';
+import { noNotify, type Notify } from '../notify';
 import { campaignBlocker, completeIfDone, type EnqueueSends } from './common';
 
 const PAGE = 1000;
@@ -30,6 +32,7 @@ export async function dispatchCampaign(
   enqueue: EnqueueSends,
   campaignId: string,
   businessId: string,
+  notify: Notify = noNotify,
 ): Promise<DispatchResult> {
   const claimed = await prisma.campaign.updateMany({
     where: { id: campaignId, businessId, status: { in: ['queued', 'scheduled'] } },
@@ -46,10 +49,11 @@ export async function dispatchCampaign(
 
   const blocker = campaignBlocker(c);
   if (blocker) {
-    await prisma.campaign.updateMany({
+    const { count } = await prisma.campaign.updateMany({
       where: { id: campaignId, status: 'sending' },
       data: { status: 'failed', failureReason: blocker, completedAt: new Date() },
     });
+    if (count) await notify(businessId, campaignFailedNotice({ ...c, reason: blocker }));
     return { outcome: 'failed', reason: blocker };
   }
 
@@ -87,7 +91,7 @@ export async function dispatchCampaign(
 
   const counts = await recountRecipients(prisma, campaignId);
   const queued = await enqueueWaiting(prisma, enqueue, campaignId, businessId, 'd');
-  await completeIfDone(prisma, campaignId);
+  await completeIfDone(prisma, campaignId, notify);
   return { outcome: 'dispatched', recipients: counts.total, queued, skipped: counts.skipped };
 }
 
@@ -97,12 +101,13 @@ export async function resumeCampaign(
   enqueue: EnqueueSends,
   campaignId: string,
   businessId: string,
+  notify: Notify = noNotify,
 ): Promise<{ queued: number }> {
   const c = await prisma.campaign.findFirst({ where: { id: campaignId, businessId } });
   if (c?.status !== 'sending') return { queued: 0 };
   // A fresh suffix: jobs from before the pause may still be retained under their old ids.
   const queued = await enqueueWaiting(prisma, enqueue, campaignId, businessId, `r${Date.now()}`);
-  await completeIfDone(prisma, campaignId);
+  await completeIfDone(prisma, campaignId, notify);
   return { queued };
 }
 

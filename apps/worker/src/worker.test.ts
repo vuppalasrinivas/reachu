@@ -37,6 +37,51 @@ describe('renderEmail', () => {
     expect(email.html).toContain('Asha &lt;b&gt;');
     expect(email.html).toContain('token=abc&amp;x=1');
   });
+
+  it('renders a team invitation with who invited them, the role and the link', () => {
+    const email = renderEmail({
+      template: 'invite',
+      to: 'ravi@example.com',
+      data: {
+        inviterName: 'Asha',
+        businessName: 'Sharma <Stores>',
+        role: 'admin',
+        acceptUrl: 'http://localhost:3000/accept-invite?token=abc',
+        expiresInDays: 7,
+      },
+    });
+    expect(email.subject).toBe('Join Sharma <Stores> on Reachu');
+    expect(email.text).toContain('Asha invited you to join Sharma <Stores> on Reachu as an admin.');
+    expect(email.text).toContain('http://localhost:3000/accept-invite?token=abc');
+    expect(email.html).toContain('Sharma &lt;Stores&gt;');
+  });
+
+  it('renders a notice as paragraphs with an optional button', () => {
+    const email = renderEmail({
+      template: 'notice',
+      to: 'asha@example.com',
+      data: {
+        fullName: 'Asha',
+        subject: 'Campaign finished: Sale',
+        lines: ['First <line>', 'Second line'],
+        actionLabel: 'View campaign',
+        actionUrl: 'http://localhost:3000/campaigns/1',
+      },
+    });
+    expect(email.subject).toBe('Campaign finished: Sale');
+    expect(email.text).toBe(
+      'Hi Asha,\n\nFirst <line>\n\nSecond line\n\nView campaign: http://localhost:3000/campaigns/1',
+    );
+    expect(email.html).toContain('<p>First &lt;line&gt;</p>');
+    expect(email.html).toContain('>View campaign</a>');
+    expect(
+      renderEmail({
+        template: 'notice',
+        to: 'a@b.co',
+        data: { fullName: 'A', subject: 'S', lines: ['x'] },
+      }).html,
+    ).not.toContain('<a ');
+  });
 });
 
 describe('email processor', () => {

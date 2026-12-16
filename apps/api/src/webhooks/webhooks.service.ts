@@ -51,32 +51,46 @@ export class WebhooksService {
     const events = parseMetaWebhook(body);
     if (!events.length) return { received: 0 };
 
-    // The phone number id identifies the tenant. Only direct Meta accounts receive these.
+    // The phone number id identifies the tenant; template events name only the WhatsApp
+    // Business Account, which goes to every number of ours on it. Only direct Meta accounts
+    // receive these.
+    const numberIds = new Set<string>();
+    const wabaIds = new Set<string>();
+    for (const e of events) {
+      if (e.type === 'template_status') wabaIds.add(e.wabaId);
+      else numberIds.add(e.phoneNumberId);
+    }
     const accounts = await this.prisma.whatsAppAccount.findMany({
       where: {
-        phoneNumberId: { in: [...new Set(events.map((e) => e.phoneNumberId))] },
         provider: 'meta',
+        OR: [{ phoneNumberId: { in: [...numberIds] } }, { wabaId: { in: [...wabaIds] } }],
       },
-      select: { id: true, businessId: true, phoneNumberId: true },
+      select: { id: true, businessId: true, phoneNumberId: true, wabaId: true },
     });
-    const byNumber = new Map(accounts.map((a) => [a.phoneNumberId, a]));
     const data: Prisma.WebhookEventCreateManyInput[] = [];
+    let unmatched = 0;
     for (const event of events) {
-      const account = byNumber.get(event.phoneNumberId);
-      if (!account) continue;
-      data.push({
-        businessId: account.businessId,
-        whatsappAccountId: account.id,
-        provider: 'meta',
-        dedupeKey: webhookDedupeKey(event),
-        eventType: event.type,
-        payload: event as unknown as Prisma.InputJsonValue,
-      });
+      const targets =
+        event.type === 'template_status'
+          ? accounts.filter((a) => a.wabaId === event.wabaId)
+          : accounts.filter((a) => a.phoneNumberId === event.phoneNumberId);
+      if (!targets.length) unmatched += 1;
+      for (const account of targets) {
+        data.push({
+          businessId: account.businessId,
+          whatsappAccountId: account.id,
+          provider: 'meta',
+          dedupeKey:
+            event.type === 'template_status'
+              ? `${webhookDedupeKey(event)}:${account.id}`
+              : webhookDedupeKey(event),
+          eventType: event.type,
+          payload: event as unknown as Prisma.InputJsonValue,
+        });
+      }
     }
-    if (data.length < events.length) {
-      this.logger.warn(
-        `Dropped ${events.length - data.length} webhook event(s) for unknown numbers`,
-      );
+    if (unmatched) {
+      this.logger.warn(`Dropped ${unmatched} webhook event(s) for unknown numbers or accounts`);
     }
     if (!data.length) return { received: 0 };
 

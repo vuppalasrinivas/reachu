@@ -55,6 +55,30 @@ Email verification: `register` emails a single-use link (`/verify-email?token=�
 | PATCH  | `/businesses/current`         | admin  | Update name, category, phone, email, city, state, timezone, gstin |
 | GET    | `/businesses/current/members` | member | List members with roles                                           |
 
+### Team
+
+| Method | Path                    | Role   | Description                                                                                                                                                                                                               |
+| ------ | ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/team`                 | member | `{ members, invites }`: members with roles, and invitations not yet accepted or expired                                                                                                                                   |
+| POST   | `/team/invites`         | admin  | `{ email, role: admin \| member }` → team. Emails a link valid 7 days; inviting the same email again replaces the link. Only the owner invites admins. `409` if the email is on the team or has another business (10/min) |
+| DELETE | `/team/invites/:id`     | admin  | Cancels an invitation                                                                                                                                                                                                     |
+| PATCH  | `/team/members/:id`     | owner  | `{ role: admin \| member }`                                                                                                                                                                                               |
+| DELETE | `/team/members/:id`     | admin  | Removes the person and revokes their sessions here (their current access token lasts up to 15 minutes). Admins remove members only; nobody removes the owner or themselves                                                |
+| POST   | `/team/invites/preview` | public | `{ token }` → `{ businessName, email, role, inviterName }`; `400` if the link is invalid, used or expired (10/min)                                                                                                        |
+| POST   | `/team/invites/accept`  | public | `{ token, fullName, password }` → session, with cookies set. Creates the login (email counts as verified) or, for a former member with no business, sets a new password (10/min)                                          |
+
+A login belongs to one business for now, so an email that already has a business cannot be invited.
+
+### Notifications
+
+| Method | Path                      | Role   | Description                                                                   |
+| ------ | ------------------------- | ------ | ----------------------------------------------------------------------------- |
+| GET    | `/notifications`          | member | `{ items, unreadCount }`: the caller's 50 newest in the current business      |
+| POST   | `/notifications/:id/read` | member | Marks one read → the same list; `404` for someone else's                      |
+| POST   | `/notifications/read-all` | member | Marks all of the caller's notifications in this business read → the same list |
+
+Each notice below is shown in the app (bell in the sidebar, `/notifications` page; it refreshes every minute) and sent by email, to the business's owner and admins by the worker (campaigns, templates) and the API (plans): a campaign finished, was paused, or could not start; a template was approved or rejected (from Meta's webhook or a template sync; templates seen for the first time are not announced); a plan payment failed (`on_hold`); a paid plan was cancelled, with the date it ends.
+
 ## Phase 2 endpoints (implemented)
 
 All routes need a signed-in member of the business (any role). Ids are UUIDv7. A malformed id returns `400` and another business's id returns `404`.
@@ -191,7 +215,7 @@ Validation blocks sending when: the number is not connected; the template is not
 | GET    | `/webhooks/whatsapp` | public; `hub.verify_token`           | subscription check: returns `hub.challenge` as `text/plain` when `hub.mode=subscribe` and the token matches `WHATSAPP_WEBHOOK_VERIFY_TOKEN` (constant-time compare); `403` otherwise                                     |
 | POST   | `/webhooks/whatsapp` | public; `X-Hub-Signature-256` (HMAC) | `200 { received }`. Verifies the HMAC-SHA256 of the raw body with `WHATSAPP_APP_SECRET`, splits the payload into events, stores new ones in `webhook_events` and queues them; `403` if the signature is missing or wrong |
 
-Not throttled (Meta retries and sends bursts). Events for numbers that are not direct Meta accounts on the platform are dropped. If the queue is down the events are still stored and Meta still gets `200`; the worker's sweep picks them up.
+Not throttled (Meta retries and sends bursts). Template status changes (`message_template_status_update`) name only the WhatsApp Business Account and are stored for every direct Meta number on it; the worker updates the template unless a sync saw a newer state. Events for numbers that are not direct Meta accounts on the platform are dropped. If the queue is down the events are still stored and Meta still gets `200`; the worker's sweep picks them up.
 
 ### Analytics
 

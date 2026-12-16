@@ -7,6 +7,7 @@ import {
   type WhatsAppAccount,
 } from '@wa/db';
 import {
+  campaignPausedNotice,
   consentCategoryFor,
   phoneCountry,
   renderTemplate,
@@ -14,6 +15,7 @@ import {
   type TemplateComponent,
 } from '@wa/shared';
 import { WhatsAppApiError, type TokenCipher, type WhatsAppProvider } from '@wa/whatsapp';
+import { noNotify, type Notify } from '../notify';
 import { completeIfDone } from './common';
 
 /** Global ceiling across all workers (BullMQ limiter). Meta allows 80/s per number by default. */
@@ -33,6 +35,8 @@ export interface SendDeps {
   prisma: PrismaClient;
   providerFor: (account: WhatsAppAccount) => WhatsAppProvider;
   cipher: TokenCipher;
+  /** Emails the business when its campaign finishes or is paused. */
+  notify?: Notify;
   /** Called after a message is stored as submitted; the simulator uses it to report delivery. */
   onSubmitted?: (sent: {
     account: WhatsAppAccount;
@@ -59,6 +63,7 @@ export async function sendToRecipient(
   attempt: { made: number; max: number },
 ): Promise<SendOutcome> {
   const { prisma } = deps;
+  const notify = deps.notify ?? noNotify;
   const r = await prisma.campaignRecipient.findFirst({
     where: { id: job.recipientId, campaignId: job.campaignId, businessId: job.businessId },
     include: {
@@ -72,7 +77,7 @@ export async function sendToRecipient(
   if (c.status !== 'sending') return 'noop';
 
   if (r.status === 'submitting') {
-    await finish(prisma, r.id, c.id, 'submitting', 'failed', {
+    await finish(prisma, notify, r.id, c.id, 'submitting', 'failed', {
       lastErrorCode: 'interrupted',
       lastErrorMessage:
         'Sending was interrupted. It was not retried, to avoid a duplicate message.',
@@ -95,7 +100,7 @@ export async function sendToRecipient(
         ? 'no_consent'
         : null;
   if (skip) {
-    await finish(prisma, r.id, c.id, 'queued', 'skipped', { skipReason: skip });
+    await finish(prisma, notify, r.id, c.id, 'queued', 'skipped', { skipReason: skip });
     return 'skipped';
   }
 
@@ -107,7 +112,7 @@ export async function sendToRecipient(
 
   const account = c.account;
   if (account.status !== 'connected' || !account.accessTokenEncrypted) {
-    await pauseCampaign(prisma, c.id, r.id, 'The WhatsApp number is no longer connected.');
+    await pauseCampaign(prisma, notify, c, r.id, 'The WhatsApp number is no longer connected.');
     return 'paused';
   }
   const components = c.template.components as unknown as TemplateComponent[];
@@ -146,7 +151,14 @@ export async function sendToRecipient(
           data: { status: 'token_expired', lastError: err.message },
         });
       }
-      await pauseCampaign(prisma, c.id, r.id, `Paused by WhatsApp: ${err.message}`, errorFields);
+      await pauseCampaign(
+        prisma,
+        notify,
+        c,
+        r.id,
+        `Paused by WhatsApp: ${err.message}`,
+        errorFields,
+      );
       return 'paused';
     }
     if (err.isRetryable && attempt.made + 1 < attempt.max) {
@@ -156,7 +168,7 @@ export async function sendToRecipient(
       });
       throw new RetryLaterError(err.message);
     }
-    await finish(prisma, r.id, c.id, 'submitting', 'failed', errorFields);
+    await finish(prisma, notify, r.id, c.id, 'submitting', 'failed', errorFields);
     return 'failed';
   }
 
@@ -203,7 +215,7 @@ export async function sendToRecipient(
     }),
     prisma.campaign.update({ where: { id: c.id }, data: { submittedCount: { increment: 1 } } }),
   ]);
-  await completeIfDone(prisma, c.id);
+  await completeIfDone(prisma, c.id, notify);
   await deps.onSubmitted?.({ account, providerMessageId, to: r.phoneE164 });
   return 'submitted';
 }
@@ -214,6 +226,7 @@ export async function failStuckRecipient(
   recipientId: string,
   campaignId: string,
   message: string,
+  notify: Notify = noNotify,
 ): Promise<void> {
   const { count } = await prisma.campaignRecipient.updateMany({
     where: { id: recipientId, status: { in: ['queued', 'submitting'] } },
@@ -224,7 +237,7 @@ export async function failStuckRecipient(
       where: { id: campaignId },
       data: { failedCount: { increment: 1 } },
     });
-    await completeIfDone(prisma, campaignId);
+    await completeIfDone(prisma, campaignId, notify);
   }
 }
 
@@ -232,6 +245,7 @@ const COUNTER = { failed: 'failedCount', skipped: 'skippedCount' } as const;
 
 async function finish(
   prisma: PrismaClient,
+  notify: Notify,
   recipientId: string,
   campaignId: string,
   from: 'queued' | 'submitting',
@@ -251,24 +265,29 @@ async function finish(
     }
     return count > 0;
   });
-  if (done) await completeIfDone(prisma, campaignId);
+  if (done) await completeIfDone(prisma, campaignId, notify);
 }
 
 async function pauseCampaign(
   prisma: PrismaClient,
-  campaignId: string,
+  notify: Notify,
+  campaign: { id: string; businessId: string; name: string },
   recipientId: string,
   reason: string,
   errorFields: { lastErrorCode?: string | null; lastErrorMessage?: string } = {},
 ): Promise<void> {
-  await prisma.$transaction([
+  const [, paused] = await prisma.$transaction([
     prisma.campaignRecipient.updateMany({
       where: { id: recipientId, status: 'submitting' },
       data: { status: 'queued', ...errorFields },
     }),
     prisma.campaign.updateMany({
-      where: { id: campaignId, status: 'sending' },
+      where: { id: campaign.id, status: 'sending' },
       data: { status: 'paused', failureReason: reason.slice(0, 300) },
     }),
   ]);
+  // Many sends can hit the same error at once; only the one that paused it emails.
+  if (paused.count) {
+    await notify(campaign.businessId, campaignPausedNotice({ ...campaign, reason }));
+  }
 }

@@ -523,3 +523,90 @@ describe('message charges', () => {
     expect(c).toMatchObject({ status: 'charged', messageId: null, campaignRecipientId: null });
   });
 });
+
+describe('template status webhooks', () => {
+  async function template(status: 'pending' | 'approved' = 'pending', lastSyncedAt = new Date(0)) {
+    return prisma.messageTemplate.create({
+      data: {
+        businessId,
+        whatsappAccountId: account.id,
+        providerTemplateId: `${Math.floor(Math.random() * 1e12)}`,
+        name: `offer_${Math.floor(Math.random() * 1e9)}`,
+        language: 'en',
+        category: 'marketing',
+        status,
+        providerStatus: status.toUpperCase(),
+        components: [{ type: 'BODY', text: 'Hi' }],
+        variables: [],
+        lastSyncedAt,
+        submittedAt: new Date(),
+      },
+    });
+  }
+
+  function event(
+    providerTemplateId: string,
+    status: string,
+    at = new Date(),
+    reason: string | null = null,
+  ): WebhookEvent {
+    return {
+      type: 'template_status',
+      wabaId: 'waba',
+      templateId: providerTemplateId,
+      name: 'x',
+      language: 'en',
+      status,
+      reason,
+      timestamp: ts(at),
+    };
+  }
+
+  async function apply(e: WebhookEvent) {
+    const sent: { businessId: string; subject: string }[] = [];
+    const [id] = await storeWebhookEvents(prisma, account, [
+      { dedupeKey: `${webhookDedupeKey(e)}:${account.id}`, event: e },
+    ]);
+    const outcome = await processWebhookEvent(prisma, id!, new Date(), async (b, n) => {
+      sent.push({ businessId: b, subject: n.subject });
+    });
+    return { outcome, sent, id: id! };
+  }
+
+  it('records the rejection with its reason and emails the decision once', async () => {
+    const t = await template();
+    const { outcome, sent } = await apply(
+      event(t.providerTemplateId, 'REJECTED', new Date(), 'INVALID_FORMAT'),
+    );
+    expect(outcome).toBe('applied');
+    const row = await prisma.messageTemplate.findUniqueOrThrow({ where: { id: t.id } });
+    expect(row).toMatchObject({
+      status: 'rejected',
+      providerStatus: 'REJECTED',
+      rejectedReason: 'INVALID_FORMAT',
+    });
+    expect(sent).toEqual([{ businessId, subject: `Template rejected: ${t.name}` }]);
+  });
+
+  it('approves without a second email when the status did not change', async () => {
+    const t = await template();
+    expect((await apply(event(t.providerTemplateId, 'APPROVED'))).sent).toHaveLength(1);
+    const again = await apply(event(t.providerTemplateId, 'APPROVED', new Date(Date.now() + 1000)));
+    expect(again.outcome).toBe('applied');
+    expect(again.sent).toEqual([]);
+  });
+
+  it('ignores a change older than the last sync, and unknown templates', async () => {
+    const t = await template('approved', new Date());
+    const stale = await apply(event(t.providerTemplateId, 'PAUSED', new Date(Date.now() - 60_000)));
+    expect(stale.outcome).toBe('stale');
+    expect((await prisma.messageTemplate.findUniqueOrThrow({ where: { id: t.id } })).status).toBe(
+      'approved',
+    );
+
+    const unknown = await apply(event('999', 'APPROVED'));
+    expect(unknown.outcome).toBe('unknown_template');
+    const stored = await prisma.webhookEvent.findUniqueOrThrow({ where: { id: unknown.id } });
+    expect(stored.processedAt).not.toBeNull();
+  });
+});

@@ -1,11 +1,13 @@
 import type { Campaign, MessageTemplate, PrismaClient, WhatsAppAccount } from '@wa/db';
 import {
+  campaignFinishedNotice,
   needsHeaderMedia,
   templateCampaignBlockers,
   unmappedVariables,
   type TemplateComponent,
   type VariableMapping,
 } from '@wa/shared';
+import { noNotify, type Notify } from '../notify';
 
 export type CampaignWithRefs = Campaign & { template: MessageTemplate; account: WhatsAppAccount };
 
@@ -49,7 +51,11 @@ export function campaignBlocker(c: CampaignWithRefs): string | null {
  * calls this after its own update commits, so the last one always sees zero; the status guard
  * makes concurrent callers harmless. A paused campaign never completes here.
  */
-export async function completeIfDone(prisma: PrismaClient, campaignId: string): Promise<boolean> {
+export async function completeIfDone(
+  prisma: PrismaClient,
+  campaignId: string,
+  notify: Notify = noNotify,
+): Promise<boolean> {
   const pending = await prisma.campaignRecipient.count({
     where: { campaignId, status: { in: ['queued', 'submitting'] } },
   });
@@ -58,5 +64,9 @@ export async function completeIfDone(prisma: PrismaClient, campaignId: string): 
     where: { id: campaignId, status: 'sending' },
     data: { status: 'completed', completedAt: new Date() },
   });
-  return count > 0;
+  if (count === 0) return false;
+  // Only the caller whose update completed it gets here, so the email goes once.
+  const c = await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } });
+  await notify(c.businessId, campaignFinishedNotice(c));
+  return true;
 }

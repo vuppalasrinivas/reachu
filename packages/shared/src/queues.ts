@@ -22,7 +22,33 @@ export type VerifyEmailJob = {
   data: { fullName: string; verifyUrl: string; expiresInHours: number };
 };
 
-export type EmailJob = PasswordResetEmailJob | VerifyEmailJob;
+export type InviteEmailJob = {
+  template: 'invite';
+  to: string;
+  data: {
+    inviterName: string;
+    businessName: string;
+    role: string;
+    acceptUrl: string;
+    expiresInDays: number;
+  };
+};
+
+/** A notification about something that happened in the business (see notices.ts). */
+export type NoticeEmailJob = {
+  template: 'notice';
+  to: string;
+  data: {
+    fullName: string;
+    subject: string;
+    /** Paragraphs of plain text. */
+    lines: string[];
+    actionLabel?: string;
+    actionUrl?: string;
+  };
+};
+
+export type EmailJob = PasswordResetEmailJob | VerifyEmailJob | InviteEmailJob | NoticeEmailJob;
 
 export type ContactImportJob = { importId: string; businessId: string };
 

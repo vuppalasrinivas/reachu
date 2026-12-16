@@ -190,6 +190,39 @@ describe('POST /webhooks/whatsapp', () => {
     expect((await post(raw, sign(raw)).expect(200)).body).toEqual({ received: 0 });
   });
 
+  it('stores a template decision for the number on that WhatsApp Business Account, once', async () => {
+    const t = await tenant();
+    const acc = await prisma.whatsAppAccount.findUniqueOrThrow({ where: { id: t.accountId } });
+    const raw = JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: acc.wabaId,
+          time: 1765800000,
+          changes: [
+            {
+              field: 'message_template_status_update',
+              value: {
+                event: 'APPROVED',
+                message_template_id: 123456,
+                message_template_name: 'offer',
+                message_template_language: 'en',
+                reason: 'NONE',
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect((await post(raw, sign(raw)).expect(200)).body).toEqual({ received: 1 });
+    const row = await prisma.webhookEvent.findFirstOrThrow({
+      where: { businessId: t.businessId, eventType: 'template_status' },
+    });
+    expect(row.whatsappAccountId).toBe(t.accountId);
+    expect(row.payload).toMatchObject({ templateId: '123456', status: 'APPROVED', reason: null });
+    expect((await post(raw, sign(raw)).expect(200)).body).toEqual({ received: 0 });
+  });
+
   it('drops events for numbers that are not direct Meta accounts', async () => {
     const simulated = await tenant('mock');
     const raw = JSON.stringify(payload(simulated.phoneNumberId, `wamid.${Date.now()}`));

@@ -126,6 +126,25 @@ describe('syncTemplates', () => {
     ]);
   });
 
+  it('emails review decisions it finds, but not templates seen for the first time', async () => {
+    const acc = await account();
+    const [t] = await mock.listTemplates('t', acc.wabaId);
+    const pending = { ...t!, status: 'PENDING', rejectedReason: null };
+    const provider = scripted(
+      [pending, { ...t!, name: 'already_approved', status: 'APPROVED' }],
+      [{ ...pending, status: 'REJECTED', rejectedReason: 'INVALID_FORMAT' }],
+    );
+    const subjects: string[] = [];
+    const notify = async (_b: string, n: { subject: string; lines: string[] }) => {
+      subjects.push(n.subject);
+      expect(n.lines).toContain('Reason given: INVALID_FORMAT');
+    };
+    await syncTemplates(prisma, () => provider, cipher, acc.id, businessId, notify);
+    expect(subjects).toEqual([]);
+    await syncTemplates(prisma, () => provider, cipher, acc.id, businessId, notify);
+    expect(subjects).toEqual([`Template rejected: ${t!.name}`]);
+  });
+
   it('flags an expired token instead of retrying', async () => {
     const acc = await account('EAA-expired-token');
     expect(await syncTemplates(prisma, () => mock, cipher, acc.id, businessId)).toEqual({

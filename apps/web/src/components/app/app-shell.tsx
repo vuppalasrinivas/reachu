@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
 import { Brand } from '@/components/brand';
+import { NotificationBell } from '@/components/notifications/notification-bell';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { NAV_ITEMS } from './nav-items';
@@ -74,7 +75,10 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div className="flex h-full flex-col">
       <div className="px-4 pt-4 pb-3">
-        <Brand />
+        <div className="flex items-center justify-between gap-2">
+          <Brand />
+          <NotificationBell onNavigate={onNavigate} />
+        </div>
         <p
           className="mt-3 truncate rounded-md border bg-card px-2.5 py-1.5 text-xs font-medium"
           title={session.business.name}
@@ -109,6 +113,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <Menu />
         </Button>
         <Brand />
+        <div className="ml-auto">
+          <NotificationBell />
+        </div>
       </header>
       {mobileOpen && (
         <div

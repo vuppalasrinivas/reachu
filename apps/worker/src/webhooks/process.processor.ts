@@ -10,9 +10,18 @@ import {
   isOptOutKeyword,
   MESSAGE_STATUS_RANK,
   templateCategoryOf,
+  templateDecisionNotice,
+  templateStatusFromProvider,
   type MessageStatus,
+  type Notice,
 } from '@wa/shared';
-import type { WebhookEvent, WebhookMessageEvent, WebhookStatusEvent } from '@wa/whatsapp';
+import type {
+  WebhookEvent,
+  WebhookMessageEvent,
+  WebhookStatusEvent,
+  WebhookTemplateEvent,
+} from '@wa/whatsapp';
+import { noNotify, type Notify } from '../notify';
 
 type Tx = Prisma.TransactionClient;
 
@@ -34,7 +43,14 @@ export class MessageNotFoundYetError extends Error {
 }
 
 export type ProcessOutcome =
-  'applied' | 'stale' | 'unknown_message' | 'reply' | 'opt_out' | 'ignored' | 'already_processed';
+  | 'applied'
+  | 'stale'
+  | 'unknown_message'
+  | 'unknown_template'
+  | 'reply'
+  | 'opt_out'
+  | 'ignored'
+  | 'already_processed';
 
 /**
  * Applies one stored webhook event exactly once. The event row is locked for the duration, and
@@ -45,17 +61,32 @@ export async function processWebhookEvent(
   prisma: PrismaClient,
   eventId: string,
   now = new Date(),
+  notify: Notify = noNotify,
 ): Promise<ProcessOutcome> {
-  return prisma.$transaction(async (tx) => {
+  let notice: { businessId: string; notice: Notice } | null = null;
+  const result = await prisma.$transaction(async (tx) => {
     const [row] = await tx.$queryRaw<
-      { business_id: string; payload: WebhookEvent; received_at: Date; processed_at: Date | null }[]
-    >`SELECT business_id, payload, received_at, processed_at FROM webhook_events
-      WHERE id = ${eventId}::uuid FOR UPDATE`;
+      {
+        business_id: string;
+        whatsapp_account_id: string;
+        payload: WebhookEvent;
+        received_at: Date;
+        processed_at: Date | null;
+      }[]
+    >`SELECT business_id, whatsapp_account_id, payload, received_at, processed_at
+      FROM webhook_events WHERE id = ${eventId}::uuid FOR UPDATE`;
     if (!row || row.processed_at) return 'already_processed';
 
     let outcome: ProcessOutcome;
     let error: string | null = null;
-    if (row.payload.type === 'status') {
+    if (row.payload.type === 'template_status') {
+      const applied = await applyTemplateStatus(tx, row.whatsapp_account_id, row.payload);
+      outcome = applied.outcome;
+      if (applied.notice) notice = { businessId: row.business_id, notice: applied.notice };
+      if (outcome === 'unknown_template') {
+        error = 'No template with this id; the next template sync picks it up.';
+      }
+    } else if (row.payload.type === 'status') {
       outcome = await applyStatus(tx, row.business_id, row.payload);
       if (outcome === 'unknown_message') {
         if (now.getTime() - row.received_at.getTime() < MISSING_MESSAGE_GRACE_MS) {
@@ -72,6 +103,50 @@ export async function processWebhookEvent(
     });
     return outcome;
   });
+  // After commit, so a rolled-back event never emails.
+  const n = notice as { businessId: string; notice: Notice } | null;
+  if (n) await notify(n.businessId, n.notice);
+  return result;
+}
+
+/**
+ * Meta's review decision for a template. A change older than the template's last sync is
+ * ignored: the sync already saw a newer state. Approval and rejection are emailed.
+ */
+async function applyTemplateStatus(
+  tx: Tx,
+  accountId: string,
+  e: WebhookTemplateEvent,
+): Promise<{ outcome: ProcessOutcome; notice?: Notice }> {
+  const t = await tx.messageTemplate.findFirst({
+    where: { whatsappAccountId: accountId, providerTemplateId: e.templateId },
+  });
+  if (!t) return { outcome: 'unknown_template' };
+  const at = new Date(e.timestamp * 1000);
+  if (at < t.lastSyncedAt) return { outcome: 'stale' };
+
+  const status = templateStatusFromProvider(e.status);
+  await tx.messageTemplate.update({
+    where: { id: t.id },
+    data: {
+      status,
+      providerStatus: e.status,
+      rejectedReason: status === 'rejected' ? e.reason : null,
+      lastSyncedAt: at,
+    },
+  });
+  const decided = status !== t.status && (status === 'approved' || status === 'rejected');
+  return {
+    outcome: 'applied',
+    ...(decided && {
+      notice: templateDecisionNotice({
+        name: t.name,
+        language: t.language,
+        approved: status === 'approved',
+        reason: e.reason,
+      }),
+    }),
+  };
 }
 
 /** Marks an event that kept failing as processed, so the sweep stops retrying it. */

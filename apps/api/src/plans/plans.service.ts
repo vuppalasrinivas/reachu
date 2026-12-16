@@ -7,7 +7,7 @@ import {
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import type { Subscription } from '@wa/db';
+import type { Prisma, Subscription } from '@wa/db';
 import {
   CANCELLED_SUBSCRIPTION_STATES,
   ENDED_SUBSCRIPTION_STATES,
@@ -16,6 +16,8 @@ import {
   SUBSCRIPTION_STATUSES,
   effectivePlan,
   formatLimit,
+  paymentFailedNotice,
+  planCancelledNotice,
   type CheckoutSessionDto,
   type PaidPlanId,
   type PlanLimits,
@@ -28,6 +30,7 @@ import { AuditService } from '../audit/audit.service';
 import type { AuthUser, RequestContext } from '../common/types';
 import { ENV } from '../config/config.module';
 import type { Env } from '../config/env';
+import { NotificationsService } from '../notifications/notifications.module';
 import { PrismaService } from '../prisma/prisma.service';
 import { CashfreeClient, type CashfreeSubscription } from './cashfree';
 
@@ -55,6 +58,7 @@ export class PlansService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly notifications: NotificationsService,
     @Inject(ENV) private readonly env: Env,
     @Inject(CASHFREE) private readonly cashfree: CashfreeClient | null,
   ) {}
@@ -181,28 +185,43 @@ export class PlansService {
     const cashfree = this.requireCashfree();
     const { businessId } = actor;
     const existing = await this.prisma.subscription.findUnique({ where: { businessId } });
-    if (
-      !existing ||
-      existing.status === 'initialized' ||
-      ENDED_SUBSCRIPTION_STATES.includes(existing.status)
-    ) {
-      throw new ConflictException('There is no paid plan to cancel.');
-    }
-    const result = await cashfree.cancelSubscription(existing.gatewaySubscriptionId);
-    const paidUntil = await this.paidUntil(existing);
-    await this.prisma.subscription.update({
-      where: { id: existing.id },
-      data: { status: this.statusOf(result, 'cancelled'), currentPeriodEnd: paidUntil },
+    if (!existing) throw new ConflictException('There is no paid plan to cancel.');
+    const { updated, from } = await this.locked(existing.id, async (tx, current) => {
+      if (current.status === 'initialized' || ENDED_SUBSCRIPTION_STATES.includes(current.status)) {
+        throw new ConflictException('There is no paid plan to cancel.');
+      }
+      let result: CashfreeSubscription;
+      try {
+        result = await cashfree.cancelSubscription(current.gatewaySubscriptionId);
+      } catch (err) {
+        // Already cancelled at Cashfree (from the customer's UPI app, say): take that state.
+        result = await cashfree.getSubscription(current.gatewaySubscriptionId);
+        if (!CANCELLED_SUBSCRIPTION_STATES.includes(this.statusOf(result, current.status))) {
+          throw err;
+        }
+      }
+      const paidUntil = CANCELLED_SUBSCRIPTION_STATES.includes(current.status)
+        ? current.currentPeriodEnd
+        : await this.paidUntil(current);
+      const updated = await tx.subscription.update({
+        where: { id: current.id },
+        data: { status: this.statusOf(result, 'cancelled'), currentPeriodEnd: paidUntil },
+      });
+      await this.audit.record(
+        {
+          action: 'billing.subscription_cancelled',
+          businessId,
+          userId: actor.userId,
+          entityType: 'subscription',
+          entityId: current.gatewaySubscriptionId,
+          metadata: { plan: current.plan, paidUntil: paidUntil?.toISOString() ?? null },
+          context: ctx,
+        },
+        tx,
+      );
+      return { updated, from: current.status };
     });
-    await this.audit.record({
-      action: 'billing.subscription_cancelled',
-      businessId,
-      userId: actor.userId,
-      entityType: 'subscription',
-      entityId: existing.gatewaySubscriptionId,
-      metadata: { plan: existing.plan, paidUntil: paidUntil?.toISOString() ?? null },
-      context: ctx,
-    });
+    await this.notifyTransition(updated, from);
     return this.overview(businessId);
   }
 
@@ -220,33 +239,78 @@ export class PlansService {
     await this.sync(row);
   }
 
+  /**
+   * Copies Cashfree's state onto the row. The row is locked while Cashfree is read, so
+   * concurrent webhooks and a cancel apply one after another: each change is recorded once and
+   * a slower reader cannot overwrite a newer state.
+   */
   private async sync(row: Subscription): Promise<Subscription> {
-    const remote = await this.requireCashfree().getSubscription(row.gatewaySubscriptionId);
-    const status = this.statusOf(remote, row.status);
-    const next = remote.next_schedule_date ? new Date(remote.next_schedule_date) : null;
-    // While charging, the next charge ends the paid period. Cancelled from the customer's bank
-    // or UPI app: keep it only if a month was paid for.
-    const currentPeriodEnd =
-      PAID_SUBSCRIPTION_STATES.includes(status) && next && !Number.isNaN(next.getTime())
-        ? next
-        : CANCELLED_SUBSCRIPTION_STATES.includes(status) &&
-            !CANCELLED_SUBSCRIPTION_STATES.includes(row.status)
-          ? await this.paidUntil(row)
-          : row.currentPeriodEnd;
-    const updated = await this.prisma.subscription.update({
-      where: { id: row.id },
-      data: { status, currentPeriodEnd },
-    });
-    if (status !== row.status) {
-      await this.audit.record({
-        action: 'billing.subscription_updated',
-        businessId: row.businessId,
-        entityType: 'subscription',
-        entityId: row.gatewaySubscriptionId,
-        metadata: { plan: updated.plan, from: row.status, to: status },
+    const cashfree = this.requireCashfree();
+    const { updated, from } = await this.locked(row.id, async (tx, current) => {
+      const remote = await cashfree.getSubscription(current.gatewaySubscriptionId);
+      const status = this.statusOf(remote, current.status);
+      const next = remote.next_schedule_date ? new Date(remote.next_schedule_date) : null;
+      // While charging, the next charge ends the paid period. Cancelled from the customer's bank
+      // or UPI app: keep it only if a month was paid for.
+      const currentPeriodEnd =
+        PAID_SUBSCRIPTION_STATES.includes(status) && next && !Number.isNaN(next.getTime())
+          ? next
+          : CANCELLED_SUBSCRIPTION_STATES.includes(status) &&
+              !CANCELLED_SUBSCRIPTION_STATES.includes(current.status)
+            ? await this.paidUntil(current)
+            : current.currentPeriodEnd;
+      const updated = await tx.subscription.update({
+        where: { id: current.id },
+        data: { status, currentPeriodEnd },
       });
-    }
+      if (status !== current.status) {
+        await this.audit.record(
+          {
+            action: 'billing.subscription_updated',
+            businessId: current.businessId,
+            entityType: 'subscription',
+            entityId: current.gatewaySubscriptionId,
+            metadata: { plan: updated.plan, from: current.status, to: status },
+          },
+          tx,
+        );
+      }
+      return { updated, from: current.status };
+    });
+    await this.notifyTransition(updated, from);
     return updated;
+  }
+
+  /** Runs `fn` with the subscription row locked (SELECT … FOR UPDATE) and freshly read. */
+  private locked<T>(
+    id: string,
+    fn: (tx: Prisma.TransactionClient, current: Subscription) => Promise<T>,
+  ): Promise<T> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM subscriptions WHERE id = ${id}::uuid FOR UPDATE`;
+        return fn(tx, await tx.subscription.findUniqueOrThrow({ where: { id } }));
+      },
+      // Cashfree is called inside the lock.
+      { maxWait: 15_000, timeout: 45_000 },
+    );
+  }
+
+  /** Emails the owner and admins when a paid plan fails to renew or is cancelled. */
+  private async notifyTransition(row: Subscription, from: SubscriptionStatus): Promise<void> {
+    if (row.status === from) return;
+    const wasPaying =
+      from !== 'initialized' &&
+      !CANCELLED_SUBSCRIPTION_STATES.includes(from) &&
+      !ENDED_SUBSCRIPTION_STATES.includes(from);
+    if (row.status === 'on_hold') {
+      await this.notifications.notifyAdmins(row.businessId, paymentFailedNotice(row.plan));
+    } else if (wasPaying && CANCELLED_SUBSCRIPTION_STATES.includes(row.status)) {
+      await this.notifications.notifyAdmins(
+        row.businessId,
+        planCancelledNotice(row.plan, row.currentPeriodEnd),
+      );
+    }
   }
 
   /**

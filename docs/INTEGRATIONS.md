@@ -23,7 +23,7 @@
    - `WHATSAPP_APP_ID`, `WHATSAPP_APP_SECRET` (App settings → Basic)
    - Test **Phone Number ID** and **WABA ID** (WhatsApp → API Setup)
 4. For a non-expiring token, create a **System User** in Business Manager, assign the app and WABA, and generate a token with `whatsapp_business_messaging` and `whatsapp_business_management` scopes.
-5. **Webhooks:** set the callback URL to `https://<public-host>/api/v1/webhooks/whatsapp` and the verify token to `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, then subscribe to the `messages` field. For local development, use a tunnel (ngrok / cloudflared).
+5. **Webhooks:** set the callback URL to `https://<public-host>/api/v1/webhooks/whatsapp` and the verify token to `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, then subscribe to the `messages` and `message_template_status_update` fields. For local development, use a tunnel (ngrok / cloudflared).
 
 **Meta's developer test account** (the free test number from the WhatsApp use case) can send messages and report delivery, but Graph refuses to list its phone numbers or templates: code 100, subcode 2388339, "This API is not supported for this WhatsApp Business Account". The app handles this:
 
@@ -88,7 +88,7 @@ A production number has none of these limits.
 
 ### Webhooks (Phase 5)
 
-Subscribe the app's **WhatsApp Business Account** webhook to the `messages` field (App Dashboard → WhatsApp → Configuration). Callback URL `https://<api host>/api/v1/webhooks/whatsapp`, verify token = `WHATSAPP_WEBHOOK_VERIFY_TOKEN`. Every POST is signed with the app secret (`X-Hub-Signature-256: sha256=<hex HMAC of the raw body>`), and an unsigned or wrongly signed POST gets `403`.
+Subscribe the app's **WhatsApp Business Account** webhook to the `messages` and `message_template_status_update` fields (App Dashboard → WhatsApp → Configuration). Callback URL `https://<api host>/api/v1/webhooks/whatsapp`, verify token = `WHATSAPP_WEBHOOK_VERIFY_TOKEN`. Every POST is signed with the app secret (`X-Hub-Signature-256: sha256=<hex HMAC of the raw body>`), and an unsigned or wrongly signed POST gets `403`.
 
 | Payload part                     | Used for                                                                                                     |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |

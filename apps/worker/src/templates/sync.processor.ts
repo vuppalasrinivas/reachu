@@ -1,11 +1,18 @@
 import type { Prisma, PrismaClient, WhatsAppAccount } from '@wa/db';
-import { templateCategoryFromProvider, templateStatusFromProvider } from '@wa/shared';
+import {
+  templateCategoryFromProvider,
+  templateDecisionNotice,
+  templateStatusFromProvider,
+  type Notice,
+  type TemplateStatus,
+} from '@wa/shared';
 import {
   WhatsAppApiError,
   type ProviderTemplate,
   type TokenCipher,
   type WhatsAppProvider,
 } from '@wa/whatsapp';
+import { noNotify, type Notify } from '../notify';
 import { toTemplateRow } from './map';
 
 export type SyncResult =
@@ -27,6 +34,7 @@ export async function syncTemplates(
   cipher: TokenCipher,
   accountId: string,
   businessId: string,
+  notify: Notify = noNotify,
 ): Promise<SyncResult> {
   const account = await prisma.whatsAppAccount.findFirst({ where: { id: accountId, businessId } });
   if (!account) return { outcome: 'skipped', reason: 'account not found' };
@@ -56,6 +64,27 @@ export async function syncTemplates(
   }
 
   const now = new Date();
+  // Review decisions seen by this sync are emailed (templates new to us are not).
+  const notices: Notice[] = [];
+  const decided = (
+    before: TemplateStatus | undefined,
+    after: TemplateStatus,
+    t: { name: string; language: string; rejectedReason: string | null },
+  ) => {
+    if (before && before !== after && (after === 'approved' || after === 'rejected')) {
+      notices.push(
+        templateDecisionNotice({ ...t, approved: after === 'approved', reason: t.rejectedReason }),
+      );
+    }
+  };
+  const known = new Map(
+    (
+      await prisma.messageTemplate.findMany({
+        where: { whatsappAccountId: accountId },
+        select: { name: true, language: true, status: true },
+      })
+    ).map((t) => [`${t.name}|${t.language}`, t.status]),
+  );
   if (listed) {
     const templates = listed;
     await prisma.$transaction(
@@ -77,6 +106,7 @@ export async function syncTemplates(
             create: { ...row, businessId, whatsappAccountId: accountId },
             update: row,
           });
+          decided(known.get(`${t.name}|${t.language}`), row.status, row);
         }
       },
       { timeout: 30_000 },
@@ -93,16 +123,17 @@ export async function syncTemplates(
           lastSyncedAt: { lt: now },
           status: { not: 'deleted' },
         },
-        select: { id: true, providerTemplateId: true },
+        select: { id: true, providerTemplateId: true, name: true, language: true, status: true },
       })
     : [];
   for (const t of unlisted) {
     try {
       const s = await provider.getTemplateStatus!(token, t.providerTemplateId);
+      const status = templateStatusFromProvider(s.status);
       await prisma.messageTemplate.update({
         where: { id: t.id },
         data: {
-          status: templateStatusFromProvider(s.status),
+          status,
           providerStatus: s.status.toUpperCase(),
           category: templateCategoryFromProvider(s.category),
           rejectedReason: s.rejectedReason,
@@ -110,6 +141,7 @@ export async function syncTemplates(
         },
       });
       refreshed += 1;
+      decided(t.status, status, { ...t, rejectedReason: s.rejectedReason });
     } catch (err) {
       if (err instanceof WhatsAppApiError && err.isNotFound) gone.push(t.id);
       // Meta won't look templates up by id here either: leave them as they are.
@@ -140,5 +172,6 @@ export async function syncTemplates(
     });
     return count;
   });
+  for (const notice of notices) await notify(businessId, notice);
   return { outcome: 'synced', templates: (listed?.length ?? 0) + refreshed, removed };
 }

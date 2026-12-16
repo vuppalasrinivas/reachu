@@ -244,9 +244,12 @@ Architecture review:
 
 ## Phase 7: Team & notifications (month 1)
 
-- [ ] Team invites: owners and admins invite by email with a role; accept link (single-use, expiring); change role; remove member; audit-logged
-- [ ] Email notifications: campaign finished or paused, template approved or rejected, payment failed, plan ending
-- [ ] Handle Meta's `message_template_status_update` webhook so template decisions arrive without a manual sync
+- [x] Team invites: owners and admins invite by email with a role; accept link (single-use, expiring); change role; remove member; audit-logged (`/team`, migration `team_invites`)
+- [x] Email notifications to owners and admins: campaign finished, paused or could not start; template approved or rejected; payment failed; plan cancelled (with its end date)
+- [x] Handle Meta's `message_template_status_update` webhook so template decisions arrive without a manual sync
+- [x] In-app notifications: the same notices, with a bell and unread count, read state per person, kept 90 days (migration `notifications`)
+- [ ] Notification preferences (opt out of some emails), and a reminder a few days before a cancelled plan ends
+- [ ] Switching between businesses, so one login can belong to several (invites currently refuse an email that has another business)
 - [ ] START keyword: re-subscribe after STOP, recorded as consent evidence
 
 ## Phase 8: Shared inbox (months 2–3)

@@ -6,6 +6,8 @@ export const workerEnvSchema = z
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     DATABASE_URL: z.url(),
     REDIS_URL: z.url(),
+    /** Links in notification emails point here. */
+    WEB_APP_URL: z.url().default('http://localhost:3000'),
     MAIL_TRANSPORT: z.enum(['console', 'smtp']).default('console'),
     MAIL_FROM: z.string().min(3).default('WhatsApp SaaS <no-reply@example.com>'),
     SMTP_URL: z.url().optional(),

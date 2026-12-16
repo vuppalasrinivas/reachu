@@ -21,6 +21,6 @@ import { SessionService } from './session.service';
   ],
   controllers: [AuthController],
   providers: [AuthService, PasswordService, SessionService],
-  exports: [PasswordService],
+  exports: [PasswordService, SessionService],
 })
 export class AuthModule {}

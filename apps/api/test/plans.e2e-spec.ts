@@ -49,12 +49,13 @@ const cashfree = {
 
 let app: NestExpressApplication;
 let prisma: PrismaService;
+const emailQueue = { add: jest.fn(), addBulk: jest.fn(), close: jest.fn() };
 
 beforeAll(async () => {
   const queue = { add: jest.fn(), addBulk: jest.fn(), close: jest.fn(), getJobCounts: jest.fn() };
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(EMAIL_QUEUE)
-    .useValue(queue)
+    .useValue(emailQueue)
     .overrideProvider(CONTACT_IMPORT_QUEUE)
     .useValue(queue)
     .overrideProvider(TEMPLATE_SYNC_QUEUE)
@@ -82,14 +83,15 @@ let seq = 0;
 /** A new business whose owner is signed in; it has a phone unless `phone` is null. */
 async function owner(
   phone: string | null = '+919812345678',
-): Promise<{ agent: TestAgent; businessId: string }> {
+): Promise<{ agent: TestAgent; businessId: string; email: string }> {
   seq += 1;
   const agent = request.agent(app.getHttpServer());
+  const email = `plan${seq}-${Date.now()}@example.com`;
   const res = await agent
     .post('/api/v1/auth/register')
     .send({
       fullName: 'Owner',
-      email: `plan${seq}-${Date.now()}@example.com`,
+      email,
       password: 'secret123',
       businessName: `Plan Biz ${seq}`,
       businessCategory: 'retail',
@@ -97,7 +99,15 @@ async function owner(
     .expect(201);
   const businessId = res.body.business.id;
   await prisma.business.update({ where: { id: businessId }, data: { phoneE164: phone } });
-  return { agent, businessId };
+  return { agent, businessId, email };
+}
+
+/** Subjects of the notice emails queued for this address. */
+function noticesTo(email: string): string[] {
+  return emailQueue.addBulk.mock.calls
+    .flatMap(([jobs]) => jobs as { data: { to: string; data: { subject: string } } }[])
+    .filter((j) => j.data.to === email)
+    .map((j) => j.data.data.subject);
 }
 
 const row = (businessId: string) =>
@@ -316,6 +326,53 @@ describe('Plans (e2e)', () => {
     }
     expect((await planOf(paidMonth.agent)).plan).toBe('growth');
     expect(await planOf(unpaid.agent)).toMatchObject({
+      plan: 'starter',
+      subscription: { status: 'customer_cancelled', currentPeriodEnd: null },
+    });
+  });
+
+  it('records each change once when webhooks race, and emails failed payments and cancellation', async () => {
+    const t = await owner();
+    await t.agent.post('/api/v1/billing/subscription').send({ plan: 'growth' }).expect(200);
+    const sub = await row(t.businessId);
+    setRemote(sub.gatewaySubscriptionId, 'ACTIVE', NEXT_MONTH);
+    payments.set(sub.gatewaySubscriptionId, [AUTH_OK, CHARGE_OK]);
+    // Cashfree sends several events for one authorisation, at the same moment.
+    await Promise.all([1, 2, 3].map(() => webhook(sub.gatewaySubscriptionId).expect(200)));
+    const updates = await prisma.auditLog.count({
+      where: { businessId: t.businessId, action: 'billing.subscription_updated' },
+    });
+    expect(updates).toBe(1);
+    expect(noticesTo(t.email)).toEqual([]);
+
+    setRemote(sub.gatewaySubscriptionId, 'ON_HOLD');
+    await webhook(sub.gatewaySubscriptionId).expect(200);
+    expect(noticesTo(t.email)).toEqual(['Payment for your Growth plan failed']);
+    expect((await planOf(t.agent)).plan).toBe('starter');
+
+    setRemote(sub.gatewaySubscriptionId, 'ACTIVE', NEXT_MONTH);
+    await webhook(sub.gatewaySubscriptionId).expect(200);
+    await t.agent.post('/api/v1/billing/subscription/cancel').expect(200);
+    await webhook(sub.gatewaySubscriptionId).expect(200);
+    expect(noticesTo(t.email)).toEqual([
+      'Payment for your Growth plan failed',
+      'Your Growth plan is cancelled',
+    ]);
+  });
+
+  it('takes Cashfree’s state when the plan was already cancelled there', async () => {
+    const t = await owner();
+    await t.agent.post('/api/v1/billing/subscription').send({ plan: 'growth' }).expect(200);
+    const sub = await row(t.businessId);
+    setRemote(sub.gatewaySubscriptionId, 'ACTIVE', NEXT_MONTH);
+    await webhook(sub.gatewaySubscriptionId).expect(200);
+    // Revoked from the customer's UPI app; Cashfree's webhook has not arrived yet.
+    setRemote(sub.gatewaySubscriptionId, 'CUSTOMER_CANCELLED');
+    cashfree.cancelSubscription.mockRejectedValueOnce(
+      new Error('subscription_status : is invalid for action'),
+    );
+    const res = await t.agent.post('/api/v1/billing/subscription/cancel').expect(200);
+    expect(res.body).toMatchObject({
       plan: 'starter',
       subscription: { status: 'customer_cancelled', currentPeriodEnd: null },
     });

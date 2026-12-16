@@ -31,8 +31,9 @@ import {
 import { createEmailProcessor } from './email.processor';
 import { loadWorkerEnv } from './env';
 import { markImportFailed, processContactImport } from './imports/import.processor';
-import { pruneAuditLogs } from './maintenance/audit-prune';
+import { pruneAuditLogs, pruneNotifications } from './maintenance/audit-prune';
 import { createMailer } from './mailer';
+import { createNotifier } from './notify';
 import { syncTemplates } from './templates/sync.processor';
 import {
   giveUpWebhookEvent,
@@ -47,6 +48,17 @@ config({ path: resolve(process.cwd(), '../../.env'), quiet: true });
 const env = loadWorkerEnv();
 const connection = { url: env.REDIS_URL };
 const prisma = createPrismaClient(env.DATABASE_URL);
+
+const retention: DefaultJobOptions = {
+  removeOnComplete: { age: 24 * 3600, count: 10_000 },
+  removeOnFail: { age: 7 * 24 * 3600 },
+};
+const emailQueue = new Queue<EmailJob>(QUEUE_NAMES.email, {
+  connection,
+  defaultJobOptions: { attempts: 5, backoff: { type: 'exponential', delay: 5_000 }, ...retention },
+});
+/** Emails owners and admins about campaigns and templates. */
+const notify = createNotifier(prisma, emailQueue, env.WEB_APP_URL);
 
 const emailWorker = new Worker<EmailJob>(
   QUEUE_NAMES.email,
@@ -85,6 +97,7 @@ const templateSyncWorker = new Worker<TemplateSyncJob>(
       cipher,
       job.data.accountId,
       job.data.businessId,
+      notify,
     );
     console.log(`[template-sync] account ${job.data.accountId}: ${JSON.stringify(result)}`);
     return result;
@@ -94,10 +107,6 @@ const templateSyncWorker = new Worker<TemplateSyncJob>(
 
 // ─── Campaigns ───────────────────────────────────────────────────────────────
 
-const retention: DefaultJobOptions = {
-  removeOnComplete: { age: 24 * 3600, count: 10_000 },
-  removeOnFail: { age: 7 * 24 * 3600 },
-};
 const sendQueue = new Queue<MessageSendJob>(QUEUE_NAMES.messageSend, {
   connection,
   defaultJobOptions: { attempts: 5, backoff: { type: 'exponential', delay: 15_000 }, ...retention },
@@ -127,8 +136,8 @@ const dispatchWorker = new Worker<CampaignDispatchJob>(
     }
     const result =
       d.kind === 'dispatch'
-        ? await dispatchCampaign(prisma, enqueueSends, d.campaignId, d.businessId)
-        : await resumeCampaign(prisma, enqueueSends, d.campaignId, d.businessId);
+        ? await dispatchCampaign(prisma, enqueueSends, d.campaignId, d.businessId, notify)
+        : await resumeCampaign(prisma, enqueueSends, d.campaignId, d.businessId, notify);
     console.log(`[campaign-${d.kind}] ${d.campaignId}: ${JSON.stringify(result)}`);
     return result;
   },
@@ -175,9 +184,9 @@ const webhookWorker = new Worker<WebhookProcessJob>(
       const [eventId] = await storeWebhookEvents(prisma, account, [
         { dedupeKey: webhookDedupeKey(d.event), event: d.event },
       ]);
-      return eventId ? processWebhookEvent(prisma, eventId) : 'duplicate';
+      return eventId ? processWebhookEvent(prisma, eventId, new Date(), notify) : 'duplicate';
     }
-    return processWebhookEvent(prisma, d.eventId);
+    return processWebhookEvent(prisma, d.eventId, new Date(), notify);
   },
   { connection, concurrency: 10 },
 );
@@ -205,6 +214,7 @@ const sendWorker = new Worker<MessageSendJob>(
         prisma,
         providerFor,
         cipher,
+        notify,
         // Demo numbers get simulated delivery reports through the webhook pipeline.
         onSubmitted: async ({ account, providerMessageId, to }) => {
           if (!account.isSimulated) return;
@@ -229,9 +239,14 @@ const sendWorker = new Worker<MessageSendJob>(
 );
 sendWorker.on('failed', (job, err) => {
   if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) {
-    void failStuckRecipient(prisma, job.data.recipientId, job.data.campaignId, err.message).catch(
-      (e: Error) =>
-        console.error(`Could not mark recipient ${job.data.recipientId} failed: ${e.message}`),
+    void failStuckRecipient(
+      prisma,
+      job.data.recipientId,
+      job.data.campaignId,
+      err.message,
+      notify,
+    ).catch((e: Error) =>
+      console.error(`Could not mark recipient ${job.data.recipientId} failed: ${e.message}`),
     );
   }
 });
@@ -283,8 +298,11 @@ const maintenanceWorker = new Worker<MaintenanceJob>(
   QUEUE_NAMES.maintenance,
   async () => {
     const removed = await pruneAuditLogs(prisma);
-    console.log(`[audit-prune] removed ${removed} audit log entries past retention`);
-    return { removed };
+    const notifications = await pruneNotifications(prisma);
+    console.log(
+      `[audit-prune] removed ${removed} audit log entries and ${notifications} notifications past retention`,
+    );
+    return { removed, notifications };
   },
   { connection, concurrency: 1 },
 );
@@ -326,6 +344,7 @@ async function shutdown(signal: string): Promise<void> {
   console.log(`${signal} received, draining workers…`);
   await Promise.all(workers.map((w) => w.close()));
   await Promise.all([
+    emailQueue.close(),
     sendQueue.close(),
     dispatchQueue.close(),
     webhookQueue.close(),

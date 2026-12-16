@@ -33,14 +33,38 @@ export type WebhookEvent =
       kind: string;
       /** Text typed or the button tapped; null for media and other types. */
       text: string | null;
+    }
+  | {
+      /** Meta's review decision or a later change (paused, disabled) for a message template. */
+      type: 'template_status';
+      /** The WhatsApp Business Account: template events name no phone number. */
+      wabaId: string;
+      templateId: string;
+      name: string;
+      language: string;
+      /** Meta's event, upper-case: APPROVED, REJECTED, PAUSED, DISABLED, … */
+      status: string;
+      /** Meta's reason, if it gave one ("NONE" becomes null). */
+      reason: string | null;
+      /** Unix seconds: when Meta sent the change. */
+      timestamp: number;
     };
 
 export type WebhookStatusEvent = Extract<WebhookEvent, { type: 'status' }>;
 export type WebhookMessageEvent = Extract<WebhookEvent, { type: 'message' }>;
+export type WebhookTemplateEvent = Extract<WebhookEvent, { type: 'template_status' }>;
 
 /** Unique per real-world event, so Meta's retries and duplicates are stored once. */
 export function webhookDedupeKey(e: WebhookEvent): string {
-  return e.type === 'status' ? `status:${e.messageId}:${e.status}` : `msg:${e.messageId}`;
+  switch (e.type) {
+    case 'status':
+      return `status:${e.messageId}:${e.status}`;
+    case 'message':
+      return `msg:${e.messageId}`;
+    case 'template_status':
+      // A template can go APPROVED → PAUSED → APPROVED, so the time is part of the key.
+      return `tpl:${e.wabaId}:${e.templateId}:${e.status}:${e.timestamp}`;
+  }
 }
 
 /**
@@ -60,6 +84,14 @@ export function verifyMetaSignature(
 }
 
 const STATUSES = new Set<DeliveryStatus>(['sent', 'delivered', 'read', 'failed']);
+
+interface MetaTemplateValue {
+  event?: string;
+  message_template_id?: number | string;
+  message_template_name?: string;
+  message_template_language?: string;
+  reason?: string | null;
+}
 
 interface MetaValue {
   metadata?: { phone_number_id?: string };
@@ -104,12 +136,19 @@ export function parseMetaWebhook(body: unknown): WebhookEvent[] {
   )
     return out;
   for (const entry of entries) {
-    for (const change of (entry as { changes?: { field?: string; value?: MetaValue }[] }).changes ??
+    const { id: wabaId, time } = entry as { id?: string; time?: number };
+    for (const change of (entry as { changes?: { field?: string; value?: unknown }[] }).changes ??
       []) {
+      if (change.field === 'message_template_status_update') {
+        const t = templateEvent(String(wabaId ?? ''), time, change.value as MetaTemplateValue);
+        if (t) out.push(t);
+        continue;
+      }
       if (change.field !== 'messages' || !change.value) continue;
-      const phoneNumberId = change.value.metadata?.phone_number_id;
+      const value = change.value as MetaValue;
+      const phoneNumberId = value.metadata?.phone_number_id;
       if (!phoneNumberId) continue;
-      for (const s of change.value.statuses ?? []) {
+      for (const s of value.statuses ?? []) {
         if (!s.id || !STATUSES.has(s.status as DeliveryStatus)) continue;
         const err = s.errors?.[0];
         out.push({
@@ -124,7 +163,7 @@ export function parseMetaWebhook(body: unknown): WebhookEvent[] {
           ...(typeof s.pricing?.billable === 'boolean' ? { billable: s.pricing.billable } : {}),
         });
       }
-      for (const m of change.value.messages ?? []) {
+      for (const m of value.messages ?? []) {
         if (!m.id || !m.from) continue;
         out.push({
           type: 'message',
@@ -139,6 +178,25 @@ export function parseMetaWebhook(body: unknown): WebhookEvent[] {
     }
   }
   return out;
+}
+
+function templateEvent(
+  wabaId: string,
+  time: number | undefined,
+  v: MetaTemplateValue | undefined,
+): WebhookTemplateEvent | null {
+  if (!wabaId || !v?.event || v.message_template_id === undefined) return null;
+  const reason = v.reason && v.reason.toUpperCase() !== 'NONE' ? v.reason.slice(0, 300) : null;
+  return {
+    type: 'template_status',
+    wabaId,
+    templateId: String(v.message_template_id),
+    name: v.message_template_name ?? '',
+    language: v.message_template_language ?? '',
+    status: v.event.toUpperCase(),
+    reason,
+    timestamp: Number(time) || Math.floor(Date.now() / 1000),
+  };
 }
 
 /**

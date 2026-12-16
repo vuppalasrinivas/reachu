@@ -139,6 +139,66 @@ describe('parseMetaWebhook', () => {
     ]);
   });
 
+  it('reads template review decisions, keyed by the WhatsApp Business Account', () => {
+    const events = parseMetaWebhook({
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: '102290129340398',
+          time: 1765800000,
+          changes: [
+            {
+              field: 'message_template_status_update',
+              value: {
+                event: 'REJECTED',
+                message_template_id: 806312974732579,
+                message_template_name: 'diwali_offer',
+                message_template_language: 'en_US',
+                reason: 'INVALID_FORMAT',
+              },
+            },
+            {
+              field: 'message_template_status_update',
+              value: {
+                event: 'APPROVED',
+                message_template_id: '42',
+                message_template_name: 'welcome',
+                message_template_language: 'hi',
+                reason: 'NONE',
+              },
+            },
+            { field: 'message_template_status_update', value: { event: 'APPROVED' } },
+          ],
+        },
+      ],
+    });
+    expect(events).toEqual([
+      {
+        type: 'template_status',
+        wabaId: '102290129340398',
+        templateId: '806312974732579',
+        name: 'diwali_offer',
+        language: 'en_US',
+        status: 'REJECTED',
+        reason: 'INVALID_FORMAT',
+        timestamp: 1765800000,
+      },
+      {
+        type: 'template_status',
+        wabaId: '102290129340398',
+        templateId: '42',
+        name: 'welcome',
+        language: 'hi',
+        status: 'APPROVED',
+        reason: null,
+        timestamp: 1765800000,
+      },
+    ]);
+    expect(webhookDedupeKey(events[0]!)).toBe(
+      'tpl:102290129340398:806312974732579:REJECTED:1765800000',
+    );
+  });
+
   it('ignores bodies that are not WhatsApp webhooks', () => {
     expect(parseMetaWebhook({ object: 'page', entry: [] })).toEqual([]);
     expect(parseMetaWebhook(null)).toEqual([]);

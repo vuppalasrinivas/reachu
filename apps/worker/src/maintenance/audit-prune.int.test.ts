@@ -2,7 +2,7 @@ import { config } from 'dotenv';
 import { resolve } from 'node:path';
 import { createPrismaClient, type PrismaClient } from '@wa/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { pruneAuditLogs } from './audit-prune';
+import { pruneAuditLogs, pruneNotifications } from './audit-prune';
 
 config({ path: resolve(__dirname, '../../../../.env'), quiet: true });
 let prisma: PrismaClient;
@@ -48,5 +48,30 @@ describe('pruneAuditLogs', () => {
     expect(
       await prisma.auditLog.count({ where: { businessId: null, createdAt: { lt: daysAgo(365) } } }),
     ).toBe(0);
+  });
+});
+
+describe('pruneNotifications', () => {
+  it('deletes notifications older than 90 days, read or not', async () => {
+    const user = await prisma.user.create({
+      data: { email: `prune-${Date.now()}@example.com`, passwordHash: 'x', fullName: 'P' },
+    });
+    const row = (days: number, read = false) => ({
+      businessId,
+      userId: user.id,
+      title: `${days} days`,
+      lines: [],
+      createdAt: daysAgo(days),
+      readAt: read ? daysAgo(days) : null,
+    });
+    await prisma.notification.createMany({ data: [row(91), row(120, true), row(89), row(1)] });
+
+    expect(await pruneNotifications(prisma, NOW)).toBe(2);
+    const left = await prisma.notification.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(left.map((n) => n.title)).toEqual(['89 days', '1 days']);
+    await prisma.user.delete({ where: { id: user.id } });
   });
 });

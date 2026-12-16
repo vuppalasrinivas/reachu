@@ -66,6 +66,41 @@ users ─┬─< business_members >── businesses ─┬─< whatsapp_account
 
 Unique `(business_id, user_id)`. Index `(user_id)`.
 
+### ✅ business_invites
+
+An emailed invitation to join a business (migration `team_invites`).
+
+| column        | type                 | notes                                                   |
+| ------------- | -------------------- | ------------------------------------------------------- |
+| id            | uuid PK              |                                                         |
+| business_id   | uuid FK → businesses | `ON DELETE CASCADE`                                     |
+| email         | text                 | lower-cased                                             |
+| role          | enum `member_role`   | `admin` or `member`                                     |
+| token_hash    | text UNIQUE          | SHA-256 of the link's token; the token is never stored  |
+| invited_by_id | uuid FK → users NULL | `ON DELETE SET NULL`                                    |
+| expires_at    | timestamptz          | 7 days after sending                                    |
+| accepted_at   | timestamptz NULL     | set once; a claimed or expired invitation does not work |
+| created_at    |                      |                                                         |
+
+Index `(business_id, email)`. Inviting the same email again deletes the earlier open invitation; cancelled invitations are deleted.
+
+### ✅ notifications
+
+In-app copy of each notice emailed to a business's owner and admins, one row per person (migration `notifications`). Deleted after 90 days by the worker's daily maintenance job.
+
+| column                    | type                 | notes               |
+| ------------------------- | -------------------- | ------------------- |
+| id                        | uuid PK              |                     |
+| business_id               | uuid FK → businesses | `ON DELETE CASCADE` |
+| user_id                   | uuid FK → users      | `ON DELETE CASCADE` |
+| title                     | text                 | the email's subject |
+| lines                     | text[]               | paragraphs          |
+| action_label, action_path | text NULL            | link into the app   |
+| read_at                   | timestamptz NULL     | NULL = unread       |
+| created_at                |                      |                     |
+
+Indexes `(user_id, business_id, created_at DESC)` and `(created_at)` for the prune.
+
 ### ✅ user_sessions
 
 Refresh-token sessions with rotation and reuse detection.

@@ -65,7 +65,8 @@ new one (about 30 minutes).
    uploads about 450 MB instead.
 6. **Meta:** in the Meta app → WhatsApp → Configuration, set the callback URL to
    `https://<your domain>/api/v1/webhooks/whatsapp` and the verify token to
-   `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, then subscribe to `messages`. Add the domain to the app's
+   `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, then subscribe to `messages` and
+   `message_template_status_update`. Add the domain to the app's
    allowed domains for Embedded Signup.
 7. Open `https://<your domain>`, register, and check the verification email arrives.
 

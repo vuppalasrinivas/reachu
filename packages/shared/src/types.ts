@@ -56,6 +56,29 @@ export interface BusinessMemberDto {
   user: Pick<UserDto, 'id' | 'email' | 'fullName'>;
 }
 
+/** An invitation that has not been accepted yet. */
+export interface TeamInviteDto {
+  id: string;
+  email: string;
+  role: MemberRole;
+  invitedBy: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface TeamDto {
+  members: BusinessMemberDto[];
+  invites: TeamInviteDto[];
+}
+
+/** What the accept page shows before the person signs up. */
+export interface InvitePreviewDto {
+  businessName: string;
+  email: string;
+  role: MemberRole;
+  inviterName: string | null;
+}
+
 export interface ApiErrorBody {
   statusCode: number;
   error: string;

@@ -33,6 +33,7 @@ export const config = {
     '/whatsapp-accounts/:path*',
     '/settings/:path*',
     '/plan/:path*',
+    '/notifications/:path*',
     '/audit-log/:path*',
     '/help/:path*',
   ],

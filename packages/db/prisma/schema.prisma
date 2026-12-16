@@ -95,6 +95,8 @@ model User {
   consentsRecorded    ContactConsent[]
   contactImports      ContactImport[]
   campaignsCreated    Campaign[]
+  invitesSent         BusinessInvite[]
+  notifications       Notification[]
 
   @@map("users")
 }
@@ -132,6 +134,8 @@ model Business {
   messageCharges   MessageCharge[]
   billingActuals   BillingActual[]
   subscription     Subscription?
+  invites          BusinessInvite[]
+  notifications    Notification[]
 
   @@map("businesses")
 }
@@ -149,6 +153,50 @@ model BusinessMember {
   @@unique([businessId, userId])
   @@index([userId])
   @@map("business_members")
+}
+
+/// An emailed invitation to join a business. The link's token is stored only as a hash; it
+/// works once, until expiresAt. Revoked invitations are deleted.
+model BusinessInvite {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  businessId  String     @map("business_id") @db.Uuid
+  /// Lower-cased, like users.email.
+  email       String
+  role        MemberRole
+  tokenHash   String     @unique @map("token_hash")
+  invitedById String?    @map("invited_by_id") @db.Uuid
+  expiresAt   DateTime   @map("expires_at") @db.Timestamptz(6)
+  acceptedAt  DateTime?  @map("accepted_at") @db.Timestamptz(6)
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invitedBy User?    @relation(fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@index([businessId, email])
+  @@map("business_invites")
+}
+
+/// In-app copy of a notice emailed to the business's owner and admins (@wa/shared notices.ts),
+/// one row per person so each has their own read state. Deleted after 90 days.
+model Notification {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  businessId  String    @map("business_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  title       String
+  /// Paragraphs of plain text.
+  lines       String[]
+  actionLabel String?   @map("action_label")
+  /// Path in the web app, e.g. /campaigns/<id>.
+  actionPath  String?   @map("action_path")
+  readAt      DateTime? @map("read_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, businessId, createdAt(sort: Desc)])
+  @@index([createdAt])
+  @@map("notifications")
 }
 
 model UserSession {
@@ -652,7 +700,7 @@ model WebhookEvent {
   provider          WaProvider
   /// status:<message id>:<status> or msg:<message id>
   dedupeKey         String     @unique @map("dedupe_key")
-  /// status | message
+  /// status | message | template_status
   eventType         String     @map("event_type")
   /// The parsed event (@wa/whatsapp WebhookEvent), not the raw body.
   payload           Json

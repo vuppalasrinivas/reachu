@@ -10,6 +10,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { SendJobSpec } from './common';
 import { dispatchCampaign, resumeCampaign, sweepCampaigns } from './dispatch.processor';
+import type { Notify } from '../notify';
 import { RetryLaterError, failStuckRecipient, sendToRecipient } from './send.processor';
 
 config({ path: resolve(__dirname, '../../../../.env'), quiet: true });
@@ -123,11 +124,22 @@ function collector() {
   return { jobs, enqueue: async (batch: SendJobSpec[]) => void jobs.push(...batch) };
 }
 
-const deps = (provider: WhatsAppProvider = mock) => ({
+const deps = (provider: WhatsAppProvider = mock, notify?: Notify) => ({
   prisma,
   providerFor: () => provider,
   cipher,
+  notify,
 });
+
+/** Collects the subjects of notices sent to the business. */
+function inbox() {
+  const subjects: string[] = [];
+  const notify: Notify = async (b, n) => {
+    expect(b).toBe(businessId);
+    subjects.push(n.subject);
+  };
+  return { subjects, notify };
+}
 const first = { made: 0, max: 5 };
 
 /** A provider whose sends are scripted: an Error is thrown, anything else succeeds. */
@@ -227,7 +239,15 @@ describe('dispatchCampaign', () => {
       where: { id: c.templateId },
       data: { status: 'paused' },
     });
-    const result = await dispatchCampaign(prisma, collector().enqueue, c.id, businessId);
+    const mail = inbox();
+    const result = await dispatchCampaign(
+      prisma,
+      collector().enqueue,
+      c.id,
+      businessId,
+      mail.notify,
+    );
+    expect(mail.subjects).toEqual([`Campaign could not start: ${c.name}`]);
     expect(result).toEqual({
       outcome: 'failed',
       reason: expect.stringContaining('no longer approved'),
@@ -260,11 +280,14 @@ describe('sendToRecipient', () => {
 
   it('sends, records the message and completes the campaign after the last one', async () => {
     const { c, jobs } = await dispatched();
-    expect(await sendToRecipient(deps(), jobs[0]!, first)).toBe('submitted');
+    const mail = inbox();
+    expect(await sendToRecipient(deps(mock, mail.notify), jobs[0]!, first)).toBe('submitted');
     let camp = await prisma.campaign.findUniqueOrThrow({ where: { id: c.id } });
     expect(camp).toMatchObject({ status: 'sending', submittedCount: 1 });
+    expect(mail.subjects).toEqual([]);
 
-    expect(await sendToRecipient(deps(), jobs[1]!, first)).toBe('submitted');
+    expect(await sendToRecipient(deps(mock, mail.notify), jobs[1]!, first)).toBe('submitted');
+    expect(mail.subjects).toEqual([`Campaign finished: ${c.name}`]);
     camp = await prisma.campaign.findUniqueOrThrow({ where: { id: c.id } });
     expect(camp).toMatchObject({
       status: 'completed',
@@ -390,7 +413,10 @@ describe('sendToRecipient', () => {
   it('pauses the campaign and flags the number when the token expires; resume re-queues', async () => {
     const { c, jobs } = await dispatched();
     const expired = new WhatsAppApiError('Session has expired', { httpStatus: 401, code: 190 });
-    expect(await sendToRecipient(deps(scripted(expired)), jobs[0]!, first)).toBe('paused');
+    const mail = inbox();
+    expect(await sendToRecipient(deps(scripted(expired), mail.notify), jobs[0]!, first)).toBe(
+      'paused',
+    );
     expect(await prisma.campaign.findUniqueOrThrow({ where: { id: c.id } })).toMatchObject({
       status: 'paused',
       failureReason: 'Paused by WhatsApp: Session has expired',
@@ -398,8 +424,9 @@ describe('sendToRecipient', () => {
     expect(
       (await prisma.whatsAppAccount.findUniqueOrThrow({ where: { id: accountId } })).status,
     ).toBe('token_expired');
-    // The other job sees the pause and leaves its recipient waiting.
-    expect(await sendToRecipient(deps(), jobs[1]!, first)).toBe('paused');
+    // The other job sees the pause and leaves its recipient waiting; one email only.
+    expect(await sendToRecipient(deps(mock, mail.notify), jobs[1]!, first)).toBe('paused');
+    expect(mail.subjects).toEqual([`Campaign paused: ${c.name}`]);
     expect(
       await prisma.campaignRecipient.count({ where: { campaignId: c.id, status: 'queued' } }),
     ).toBe(2);
