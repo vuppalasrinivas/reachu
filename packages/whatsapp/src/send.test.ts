@@ -264,3 +264,43 @@ describe('stopsCampaign', () => {
     expect(new WhatsAppApiError('x', { code: 130429 }).stopsCampaign).toBe(false);
   });
 });
+
+describe('sendText', () => {
+  const text = { phoneNumberId: '106540352242922', to: '+919876543210', body: 'Yes, we deliver.' };
+
+  it('posts a text message (no link preview) and returns the wamid', async () => {
+    const f = fetchFrom([{ body: { messages: [{ id: 'wamid.TXT' }] } }]);
+    const p = new MetaCloudProvider({ graphVersion: 'v26.0', fetch: f.fetch });
+    await expect(p.sendText(TOKEN, text)).resolves.toEqual({ providerMessageId: 'wamid.TXT' });
+    const call = f.calls[0]!;
+    expect(call.url.toString()).toBe('https://graph.facebook.com/v26.0/106540352242922/messages');
+    expect(JSON.parse(String(call.init.body))).toEqual({
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: '919876543210',
+      type: 'text',
+      text: { body: 'Yes, we deliver.', preview_url: false },
+    });
+  });
+
+  it("passes on Meta's refusal outside the 24-hour window", async () => {
+    const f = fetchFrom([
+      {
+        status: 400,
+        body: { error: { message: 'Re-engagement message', code: 131047 } },
+      },
+    ]);
+    const p = new MetaCloudProvider({ graphVersion: 'v26.0', fetch: f.fetch });
+    await expect(p.sendText(TOKEN, text)).rejects.toMatchObject({ details: { code: 131047 } });
+  });
+
+  it('is simulated by the mock provider', async () => {
+    const mock = new MockWhatsAppProvider();
+    await expect(mock.sendText(TOKEN, text)).resolves.toMatchObject({
+      providerMessageId: expect.stringMatching(/^mock_/),
+    });
+    await expect(mock.sendText(TOKEN, { ...text, to: '+919876500000' })).rejects.toBeInstanceOf(
+      WhatsAppApiError,
+    );
+  });
+});

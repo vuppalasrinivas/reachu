@@ -110,6 +110,7 @@ describe('parseMetaWebhook', () => {
         timestamp: 1765700100,
         kind: 'text',
         text: 'STOP',
+        profileName: 'Asha',
       },
       {
         type: 'message',

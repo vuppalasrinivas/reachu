@@ -13,6 +13,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { PlansModule } from './plans/plans.module';
 import { PlatformModule } from './platform/platform.module';
 import { TeamModule } from './team/team.module';
+import { InboxModule } from './inbox/inbox.module';
 import { UsersModule } from './users/users.module';
 import { WebhooksModule } from './webhooks/webhooks.controller';
 import { WhatsAppModule } from './whatsapp/whatsapp.module';
@@ -52,6 +53,7 @@ import { QueueModule } from './queue/queue.module';
     PlansModule,
     NotificationsModule,
     TeamModule,
+    InboxModule,
     PlatformModule,
   ],
   controllers: [HealthController],

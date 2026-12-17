@@ -254,9 +254,9 @@ Architecture review:
 
 ## Phase 8: Shared inbox (months 2–3)
 
-- [ ] Store inbound messages as conversations per contact (beyond the 30-day `webhook_events` window)
-- [ ] Inbox page: conversation list, unread counts, message thread, contact details beside it
-- [ ] Reply as free-form text inside the 24-hour customer service window; template message outside it
+- [x] Store inbound messages as conversations per WhatsApp number and phone (beyond the 30-day `webhook_events` window), contacts or not; filled from the last 30 days of webhook events on deploy; erased with the contact or by an admin
+- [x] Inbox page: conversation list (search, unread filter, menu badge), message thread with the campaign messages sent to the contact, contact consent and "Add to contacts" beside it
+- [x] Reply as free-form text inside the 24-hour customer service window; template message outside it (approved, consent checked, charged like a campaign message; never to opted-out numbers; who sent it is shown)
 - [ ] Assign conversations to team members; open, pending and closed states
 - [ ] Media in and out (images, documents), stored in S3
 

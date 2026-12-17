@@ -8,6 +8,7 @@ import {
   type PrismaClient,
 } from '@wa/db';
 import {
+  inboxPreview,
   isOptInKeyword,
   isOptOutKeyword,
   MESSAGE_STATUS_RANK,
@@ -100,7 +101,7 @@ export async function processWebhookEvent(
         error = 'No message with this id was sent from this platform.';
       }
     } else {
-      outcome = await applyInbound(tx, row.business_id, row.payload);
+      outcome = await applyInbound(tx, row.business_id, row.whatsapp_account_id, row.payload);
     }
     await tx.webhookEvent.update({
       where: { id: eventId },
@@ -273,15 +274,18 @@ async function applyCharge(
  * A message from a contact. It counts as a reply to the latest campaign message they received
  * within 7 days; the latest reply's text is kept on that recipient for 90 days. An opt-out
  * keyword adds the number to the opt-out list and withdraws the contact's consent, with a
- * consent record as evidence. An opt-in keyword undoes an earlier opt-out keyword.
+ * consent record as evidence. An opt-in keyword undoes an earlier opt-out keyword. Every
+ * message is filed in the shared inbox.
  */
 async function applyInbound(
   tx: Tx,
   businessId: string,
+  whatsappAccountId: string,
   e: WebhookMessageEvent,
 ): Promise<ProcessOutcome> {
   const phoneE164 = `+${e.from}`;
   const at = new Date(e.timestamp * 1000);
+  await addToConversation(tx, businessId, whatsappAccountId, phoneE164, e, at);
   const contact = await tx.contact.findUnique({
     where: { businessId_phoneE164: { businessId, phoneE164 } },
     select: { id: true, marketingConsent: true, utilityConsent: true },
@@ -386,6 +390,58 @@ async function applyInbound(
     });
   }
   return 'opt_out';
+}
+
+/**
+ * Files a customer's message in the conversation for this number and phone, created on the
+ * first message. Webhooks can repeat or arrive out of order: the message id is stored once, and
+ * only a newer message replaces the list's time and preview.
+ */
+async function addToConversation(
+  tx: Tx,
+  businessId: string,
+  whatsappAccountId: string,
+  phoneE164: string,
+  e: WebhookMessageEvent,
+  at: Date,
+): Promise<void> {
+  const preview = inboxPreview(e.kind, e.text);
+  const profileName = e.profileName ?? null;
+  const { id } = await tx.conversation.upsert({
+    where: { whatsappAccountId_phoneE164: { whatsappAccountId, phoneE164 } },
+    create: {
+      businessId,
+      whatsappAccountId,
+      phoneE164,
+      profileName,
+      lastMessageAt: at,
+      lastMessagePreview: preview,
+    },
+    update: {},
+    select: { id: true },
+  });
+  const { count } = await tx.inboundMessage.createMany({
+    data: [
+      {
+        businessId,
+        conversationId: id,
+        providerMessageId: e.messageId,
+        kind: e.kind,
+        text: e.text,
+        sentAt: at,
+      },
+    ],
+    skipDuplicates: true,
+  });
+  if (!count) return;
+  await tx.conversation.update({
+    where: { id },
+    data: { unreadCount: { increment: 1 }, ...(profileName ? { profileName } : {}) },
+  });
+  await tx.conversation.updateMany({
+    where: { id, lastMessageAt: { lte: at } },
+    data: { lastMessageAt: at, lastMessagePreview: preview },
+  });
 }
 
 /**

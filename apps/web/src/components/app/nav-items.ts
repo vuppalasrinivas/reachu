@@ -4,6 +4,7 @@ import {
   CreditCard,
   FileText,
   IndianRupee,
+  Inbox,
   LayoutDashboard,
   LifeBuoy,
   Megaphone,
@@ -28,6 +29,7 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { href: '/inbox', label: 'Inbox', icon: Inbox },
   { href: '/contacts', label: 'Contacts', icon: Users },
   { href: '/contact-groups', label: 'Contact Groups', icon: UsersRound },
   { href: '/templates', label: 'Message Templates', icon: FileText },

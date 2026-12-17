@@ -24,5 +24,6 @@ import { TOKEN_CIPHER, WATI_PROVIDER_FACTORY, WHATSAPP_PROVIDER } from './whatsa
     WhatsAppAccountsService,
     TemplatesService,
   ],
+  exports: [WhatsAppAccountsService],
 })
 export class WhatsAppModule {}

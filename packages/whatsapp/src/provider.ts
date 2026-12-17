@@ -50,6 +50,14 @@ export interface SendTemplateInput {
   broadcastName: string;
 }
 
+export interface SendTextInput {
+  phoneNumberId: string;
+  /** Recipient in E.164, e.g. +919876543210. */
+  to: string;
+  /** Up to 4,096 characters. */
+  body: string;
+}
+
 /** A new template to send to Meta for review (components in Meta's format). */
 export interface CreateTemplateInput {
   name: string;
@@ -117,6 +125,11 @@ export interface WhatsAppProvider {
     accessToken: string,
     input: SendTemplateInput,
   ): Promise<{ providerMessageId: string }>;
+  /**
+   * Sends free text: only allowed within 24 hours of the customer's last message (WhatsApp's
+   * customer service window). Meta and the simulator only. Resolves once WhatsApp accepted it.
+   */
+  sendText?(accessToken: string, input: SendTextInput): Promise<{ providerMessageId: string }>;
   /**
    * Creating templates through the API: Meta and the simulator only (Wati templates are made in
    * Wati). `uploadTemplateMedia` returns the handle a media header's sample goes in.

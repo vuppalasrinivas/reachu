@@ -7,6 +7,7 @@ import type {
   ProviderTemplate,
   ProviderTemplateStatus,
   SendTemplateInput,
+  SendTextInput,
   TokenInfo,
   WhatsAppProvider,
 } from './provider';
@@ -125,6 +126,20 @@ export class MockWhatsAppProvider implements WhatsAppProvider {
   async uploadTemplateMedia(accessToken: string): Promise<string> {
     check(accessToken);
     return `mock-handle-${randomUUID()}`;
+  }
+
+  async sendText(
+    accessToken: string,
+    input: SendTextInput,
+  ): Promise<{ providerMessageId: string }> {
+    check(accessToken);
+    if (input.to.endsWith(MOCK_UNDELIVERABLE_SUFFIX)) {
+      throw new WhatsAppApiError('Message undeliverable (simulated).', {
+        httpStatus: 400,
+        code: 131026,
+      });
+    }
+    return { providerMessageId: `mock_${randomUUID()}` };
   }
 
   /** Builds the real request components (so missing values fail as they would), sends nothing. */

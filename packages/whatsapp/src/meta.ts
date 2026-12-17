@@ -9,6 +9,7 @@ import type {
   ProviderTemplate,
   ProviderTemplateStatus,
   SendTemplateInput,
+  SendTextInput,
   TokenInfo,
   WhatsAppProvider,
 } from './provider';
@@ -412,6 +413,29 @@ export class MetaCloudProvider implements WhatsAppProvider {
             language: { code: input.template.language },
             components: buildMessageComponents(input),
           },
+        },
+      },
+    );
+    const id = res.messages?.[0]?.id;
+    if (!id) throw new WhatsAppApiError('WhatsApp did not return a message id.');
+    return { providerMessageId: id };
+  }
+
+  async sendText(
+    accessToken: string,
+    input: SendTextInput,
+  ): Promise<{ providerMessageId: string }> {
+    const res = await this.request<{ messages?: { id: string }[] }>(
+      `${encodeURIComponent(input.phoneNumberId)}/messages`,
+      {
+        token: accessToken,
+        method: 'POST',
+        body: {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: waDigits(input.to),
+          type: 'text',
+          text: { body: input.body, preview_url: false },
         },
       },
     );

@@ -3,6 +3,7 @@ export * from './billing';
 export * from './campaigns';
 export * from './enums';
 export * from './import';
+export * from './inbox';
 export * from './optout';
 export * from './phone';
 export * from './plans';

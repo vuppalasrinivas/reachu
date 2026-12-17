@@ -348,6 +348,70 @@ describe('inbound messages', () => {
   });
 });
 
+describe('shared inbox', () => {
+  const conversation = (phoneE164: string) =>
+    prisma.conversation.findUniqueOrThrow({
+      where: { whatsappAccountId_phoneE164: { whatsappAccountId: account.id, phoneE164 } },
+      include: { messages: { orderBy: { sentAt: 'asc' } } },
+    });
+
+  it('files every customer message, contact or not, in one conversation per number', async () => {
+    const first = { ...inbound('+919876555501', 'Hi, is the shop open?'), profileName: 'Ravi' };
+    expect(await deliver(first)).toEqual(['ignored']);
+    await deliver({ ...inbound('+919876555501', null), kind: 'image' });
+
+    const c = await conversation('+919876555501');
+    expect(c).toMatchObject({
+      businessId,
+      profileName: 'Ravi',
+      unreadCount: 2,
+      lastMessagePreview: '[image]',
+    });
+    expect(c.messages.map((m) => [m.kind, m.text])).toEqual([
+      ['text', 'Hi, is the shop open?'],
+      ['image', null],
+    ]);
+    expect(c.messages[0]!.providerMessageId).toBe(first.messageId);
+  });
+
+  it('keeps the newest message as the preview when webhooks arrive out of order', async () => {
+    const now = Date.now();
+    await deliver(inbound('+919876555502', 'Newer', new Date(now - 10_000)));
+    await deliver(inbound('+919876555502', 'Older', new Date(now - 60_000)));
+
+    const c = await conversation('+919876555502');
+    expect(c.lastMessagePreview).toBe('Newer');
+    expect(c.lastMessageAt).toEqual(new Date(Math.floor((now - 10_000) / 1000) * 1000));
+    expect(c.unreadCount).toBe(2);
+    expect(c.messages.map((m) => m.text)).toEqual(['Older', 'Newer']);
+  });
+
+  it('applies delivery reports to inbox replies, which have no campaign', async () => {
+    await deliver(inbound('+919876555504', 'Do you deliver?'));
+    const conv = await conversation('+919876555504');
+    const m = await prisma.message.create({
+      data: {
+        businessId,
+        whatsappAccountId: account.id,
+        conversationId: conv.id,
+        providerMessageId: `wamid.reply.${Math.random()}`,
+        bodyPreview: 'Yes, within 5 km.',
+      },
+    });
+    expect(
+      await deliver(status(m.providerMessageId, 'delivered'), status(m.providerMessageId, 'read')),
+    ).toEqual(['applied', 'applied']);
+    expect(await prisma.message.findUniqueOrThrow({ where: { id: m.id } })).toMatchObject({
+      status: 'read',
+    });
+  });
+
+  it('files STOP replies too, next to the opt-out', async () => {
+    await deliver(inbound('+919876555503', 'STOP'));
+    expect((await conversation('+919876555503')).lastMessagePreview).toBe('STOP');
+  });
+});
+
 describe('START after STOP', () => {
   const t = (secondsAgo: number) => new Date(Date.now() - secondsAgo * 1000);
   const suppressed = (phoneE164: string) =>

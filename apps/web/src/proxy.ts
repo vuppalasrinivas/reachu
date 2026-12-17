@@ -24,6 +24,7 @@ export const config = {
   matcher: [
     '/',
     '/dashboard/:path*',
+    '/inbox/:path*',
     '/contacts/:path*',
     '/contact-groups/:path*',
     '/templates/:path*',

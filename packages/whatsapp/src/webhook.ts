@@ -31,8 +31,10 @@ export type WebhookEvent =
       timestamp: number;
       /** text, button, interactive, image, … */
       kind: string;
-      /** Text typed or the button tapped; null for media and other types. */
+      /** Text typed or the button tapped (up to 4,096 characters); null for media and others. */
       text: string | null;
+      /** The sender's WhatsApp profile name, when Meta includes it. */
+      profileName?: string;
     }
   | {
       /** Meta's review decision or a later change (paused, disabled) for a message template. */
@@ -95,6 +97,7 @@ interface MetaTemplateValue {
 
 interface MetaValue {
   metadata?: { phone_number_id?: string };
+  contacts?: { wa_id?: string; profile?: { name?: string } }[];
   statuses?: {
     id?: string;
     status?: string;
@@ -165,14 +168,21 @@ export function parseMetaWebhook(body: unknown): WebhookEvent[] {
       }
       for (const m of value.messages ?? []) {
         if (!m.id || !m.from) continue;
+        const from = m.from.replace(/\D/g, '');
+        const name = value.contacts
+          ?.find((c) => c.wa_id?.replace(/\D/g, '') === from)
+          ?.profile?.name?.trim()
+          .slice(0, 100);
         out.push({
           type: 'message',
           phoneNumberId,
           messageId: m.id,
-          from: m.from.replace(/\D/g, ''),
+          from,
           timestamp: Number(m.timestamp) || Math.floor(Date.now() / 1000),
           kind: m.type ?? 'unknown',
-          text: messageText(m)?.slice(0, 1000) ?? null,
+          // WhatsApp's own limit for a text message.
+          text: messageText(m)?.slice(0, 4096) ?? null,
+          ...(name ? { profileName: name } : {}),
         });
       }
     }

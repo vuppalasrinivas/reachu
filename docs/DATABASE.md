@@ -20,6 +20,7 @@ users ─┬─< business_members >── businesses ─┬─< whatsapp_account
                                             ├─< campaigns ─< campaign_recipients ─< messages
                                             ├─< suppression_list
                                             ├─< webhook_events
+                                            ├─< conversations ─< inbound_messages  (whatsapp_accounts too)
                                             └─< audit_logs
 ```
 
@@ -324,10 +325,12 @@ Unique `(campaign_id, contact_id)`, which is the idempotency anchor. Indexes `(c
 | sent_at, delivered_at, read_at, failed_at | timestamptz NULL      | earliest time reported for each stage; a later stage implies the earlier ones     |
 | pricing_category                          | text NULL             | from the status webhook (`marketing`, `utility`, …)                               |
 | error_code, error_title                   | text NULL             | from a `failed` status webhook                                                    |
-| body_preview                              | text NULL             | rendered body, max 1,000 characters                                               |
+| body_preview                              | text NULL             | rendered body: campaigns max 1,000 characters, inbox replies the whole text       |
+| conversation_id                           | uuid NULL             | inbox replies: the conversation answered; `ON DELETE CASCADE`                     |
+| sent_by_user_id                           | uuid NULL             | inbox replies: who sent it; `ON DELETE SET NULL`                                  |
 | submitted_at, created_at                  | timestamptz           |                                                                                   |
 
-A row is written only when WhatsApp accepts the message; failures stay on the recipient. Indexes `(business_id, submitted_at)` (analytics) and `(whatsapp_account_id, submitted_at)` (messaging-limit check). Inbound messages are not stored as rows (no inbox yet).
+A row is written only when WhatsApp accepts the message; failures stay on the recipient (campaigns) or are shown to the person replying (inbox). Indexes `(business_id, submitted_at)` (analytics), `(whatsapp_account_id, submitted_at)` (messaging-limit check) and `(conversation_id, submitted_at)` (inbox threads). Customer messages are in `inbound_messages`.
 
 ### ✅ webhook_events
 
@@ -345,6 +348,42 @@ A row is written only when WhatsApp accepts the message; failures stay on the re
 | error               | text NULL        | why processing gave up (e.g. no message with that id after 10 minutes)               |
 
 Index `(processed_at, received_at)` for the sweep. Processed events are deleted after 30 days.
+
+### ✅ conversations
+
+Shared inbox, one per WhatsApp number and customer phone, created by the worker when the customer first writes (migration `inbox`, which also filled it from the message events still in `webhook_events`). Linked to a contact by `phone_e164` when the inbox is read, so numbers that are not contacts get a conversation too.
+
+| column                 | type                        | notes                                                                     |
+| ---------------------- | --------------------------- | ------------------------------------------------------------------------- |
+| id                     | uuid PK                     |                                                                           |
+| business_id            | uuid FK → businesses        | `ON DELETE CASCADE`                                                       |
+| whatsapp_account_id    | uuid FK → whatsapp_accounts | `ON DELETE CASCADE`                                                       |
+| phone_e164             | text                        | the customer                                                              |
+| profile_name           | text NULL                   | WhatsApp profile name from the latest message that carried one            |
+| last_message_at        | timestamptz                 | newest customer message; an older webhook never moves it back             |
+| last_message_preview   | text                        | its first 200 characters, or `[image]` etc.                               |
+| unread_count           | int                         | customer messages since a team member last opened it (shared by the team) |
+| last_read_at           | timestamptz NULL            |                                                                           |
+| created_at, updated_at |                             |                                                                           |
+
+Unique `(whatsapp_account_id, phone_e164)`; indexes `(business_id, last_message_at DESC)` for the list and `(business_id, phone_e164)` for erasure.
+
+### ✅ inbound_messages
+
+Every message a customer sends. Outbound messages stay in `messages`; the thread shows both.
+
+| column              | type                    | notes                                                   |
+| ------------------- | ----------------------- | ------------------------------------------------------- |
+| id                  | uuid PK                 |                                                         |
+| business_id         | uuid FK → businesses    | `ON DELETE CASCADE`                                     |
+| conversation_id     | uuid FK → conversations | `ON DELETE CASCADE`                                     |
+| provider_message_id | text UNIQUE             | wamid; a repeated webhook is stored once                |
+| kind                | text                    | `text`, `button`, `interactive`, `image`, `document`, … |
+| text                | text NULL               | up to 4,096 characters; NULL for media                  |
+| sent_at             | timestamptz             | Meta's timestamp                                        |
+| created_at          |                         |                                                         |
+
+Index `(conversation_id, sent_at)`.
 
 ### ✅ rate_cards
 
@@ -369,7 +408,7 @@ One row per campaign message, created in the send transaction. It is a financial
 | id                    | uuid               |                                                                                       |
 | business_id           | uuid               | tenant; `ON DELETE CASCADE`                                                           |
 | whatsapp_account_id   | uuid               |                                                                                       |
-| campaign_id           | uuid               | `ON DELETE CASCADE`                                                                   |
+| campaign_id           | uuid NULL          | `ON DELETE CASCADE`; NULL for a template sent as an inbox reply                       |
 | message_id            | uuid NULL UNIQUE   | `ON DELETE SET NULL` (erasure)                                                        |
 | campaign_recipient_id | uuid NULL UNIQUE   | `ON DELETE SET NULL` (erasure)                                                        |
 | category              | template_category  | template's at send; Meta's `pricing.category` replaces it                             |
@@ -412,6 +451,7 @@ Unique `(whatsapp_account_id, period_start, category, market, pricing_type)`; in
 - Campaign dispatch: insert recipients in batches of 1,000 (`createMany … skipDuplicates`), recount, then enqueue. A send's success (recipient `submitted`, `messages` row with its `message_charges` row, campaign counter) is one transaction.
 - Billing sync: delete the account's `billing_actuals` for the window, insert Meta's figures, update the account and reconcile `message_charges` in one transaction.
 - Webhook apply: one transaction locks the `webhook_events` row (`FOR UPDATE`), skips it if already processed, locks the message (`FOR UPDATE`, scoped by `business_id`), moves `status`/`status_rank` only upward, fills timestamps with `LEAST`, adjusts the campaign counters by the difference between the old and new status, and sets `processed_at`. A duplicate job or crash can never apply an event twice.
+- Inbound message: the conversation is created if needed, the message inserted (`skipDuplicates` on the wamid) and the unread count, time and preview updated (time and preview only by a newer message), in the same transaction as reply attribution and STOP/START.
 - STOP reply: suppression entry (`createMany … skipDuplicates`), contact `opted_out` with a `contact_consents` row (`source = whatsapp_opt_out`), campaign `opted_out_count` and an audit row, in one transaction.
 - START reply after STOP: deletes the `opt_out_keyword` suppression entry (never one with another reason), restores the categories the STOP withdrew while that STOP is still the contact's latest consent record (`source = whatsapp_opt_in`), and writes an audit row, in one transaction. A STOP or START older than an applied opposite keyword changes nothing.
 
@@ -421,6 +461,6 @@ Unique `(whatsapp_account_id, period_start, category, market, pricing_type)`; in
 - Consent evidence lives in `contact_consents`. Opt-outs are honoured immediately through `suppression_list`.
 - Erasure: deleting a contact hard-deletes it and its consent history and group memberships immediately. Its campaign recipient rows and messages are deleted with it; campaign counters keep counts only. An opt-out is preserved in `suppression_list` so the person is not messaged again if re-imported.
 - Import files are never stored; parsed rows are deleted from `contact_imports` when processing ends.
-- Replying STOP (or UNSUBSCRIBE, CANCEL, END, QUIT, OPT OUT, STOP ALL, STOP PROMOTIONS) withdraws consent at once and is recorded as evidence. Replying START (or UNSTOP, SUBSCRIBE, RESUME, OPT IN) afterwards restores it, also recorded as evidence; "yes" does not count. Inbound message text is kept in `webhook_events.payload` (deleted 30 days after processing) and, for the latest reply to a campaign message, in `campaign_recipients.last_reply_text`, which the sweep clears 90 days after the reply. Both go when the contact is deleted.
+- Replying STOP (or UNSUBSCRIBE, CANCEL, END, QUIT, OPT OUT, STOP ALL, STOP PROMOTIONS) withdraws consent at once and is recorded as evidence. Replying START (or UNSTOP, SUBSCRIBE, RESUME, OPT IN) afterwards restores it, also recorded as evidence; "yes" does not count. Inbound message text is kept in the shared inbox (`inbound_messages`) until the conversation is deleted by an admin or the contact with that phone is deleted (both erase it at once), in `webhook_events.payload` (deleted 30 days after processing) and, for the latest reply to a campaign message, in `campaign_recipients.last_reply_text`, which the sweep clears 90 days after the reply.
 - Billing records (`message_charges`) keep no phone number or name. When a contact is erased, their links to the message and recipient become NULL and the amounts stay, as financial records. Billing CSV exports contain ids only.
 - Business deletion cascades all tenant data. Audit logs keep only ids.

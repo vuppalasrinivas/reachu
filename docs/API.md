@@ -217,6 +217,25 @@ Validation blocks sending when: the number is not connected; the template is not
 
 Not throttled (Meta retries and sends bursts). Template status changes (`message_template_status_update`) name only the WhatsApp Business Account and are stored for every direct Meta number on it; the worker updates the template unless a sync saw a newer state. Events for numbers that are not direct Meta accounts on the platform are dropped. If the queue is down the events are still stored and Meta still gets `200`; the worker's sweep picks them up.
 
+### Inbox
+
+| Method | Path                               | Role   | Query / notes                                                                                                                                                                                                                                                            |
+| ------ | ---------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/inbox/conversations`             | member | `?unread=true&q=&cursor=` → `{ items, nextCursor, unreadConversations }`, newest message first, 30 a page. `q` matches phone digits (3+), WhatsApp profile name or contact name. Each item has `contact` (or `null`), preview and `unreadCount`                          |
+| GET    | `/inbox/conversations/:id`         | member | `?before=<ISO time>` → the conversation with its 100 newest messages before that time, oldest first: the customer's (`direction: "inbound"`, `kind`, `text`) and campaign messages sent to the contact from that number (`"outbound"`, `status`, `campaign`); `hasOlder` |
+| POST   | `/inbox/conversations/:id/replies` | member | `{ type: "text", text }` (up to 4,096 characters) or `{ type: "template", templateId, values }` → `201` the sent message (`direction: "outbound"`, `sentBy`). Sent at once from the conversation's number; 30/min. See the rules below                                   |
+| POST   | `/inbox/conversations/:id/read`    | member | `204`; clears the unread count for the whole team                                                                                                                                                                                                                        |
+| DELETE | `/inbox/conversations/:id`         | admin  | `204`; deletes the customer's messages in it (audited as `inbox.delete_conversation`). Deleting a contact also deletes its conversations                                                                                                                                 |
+
+The detail also has `serviceWindowEndsAt` (24 hours after the customer's last message), `optedOut` and `replyBlockedReason` (Wati, disconnected or expired number), and outbound messages carry `error` when delivery failed. Another business's conversation returns `404`. The web app refreshes the list every 15 seconds and an open thread every 10, and marks a thread read when it is opened.
+
+Reply rules, all checked by the API:
+
+- **Free text** only within WhatsApp's 24-hour customer service window (`409` after it; Meta's own refusal, code 131047, is reported the same way). Meta does not charge for these, so no charge row is written.
+- **Templates** at any time: approved, of the conversation's number (`404` otherwise), not authentication, text or no header (media headers not yet), every variable filled (`400` with `fieldErrors` keyed `values.<key>`), and the customer must be a contact opted in to the template's category, as for campaigns (`409`). A charge row is written like a campaign message's, with no campaign, so billing totals include it.
+- **Never** to a number on the opt-out list (`409`; after STOP the customer must reply START), nor from a Wati, disconnected or expired number (`409`). An expired token marks the number `token_expired`. Other WhatsApp refusals return `502` with WhatsApp's message.
+- Replying marks the conversation read. Demo numbers get simulated delivery reports, as campaigns do.
+
 ### Analytics
 
 | Method | Path                       | Role   | Query                          | Notes                                                                                                                                                                                                         |

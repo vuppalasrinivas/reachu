@@ -10,6 +10,7 @@ export const AUDIT_AREAS = [
   'contact_import',
   'group',
   'suppression',
+  'inbox',
   'whatsapp',
   'template',
   'campaign',
@@ -26,6 +27,7 @@ export const AUDIT_AREA_LABELS: Record<AuditArea, string> = {
   contact_import: 'Contact imports',
   group: 'Contact groups',
   suppression: 'Opt-out list',
+  inbox: 'Inbox',
   whatsapp: 'WhatsApp accounts',
   template: 'Templates',
   campaign: 'Campaigns',
@@ -84,6 +86,7 @@ const ACTION_LABELS: Record<string, string> = {
   'billing.subscription_cancelled': 'Cancelled the plan',
   'billing.subscription_updated': 'Plan status changed (Cashfree)',
   'audit_log.export': 'Exported the audit log',
+  'inbox.delete_conversation': 'Deleted an inbox conversation',
 };
 
 /** Human-readable description of an action; unknown actions are shown as recorded. */

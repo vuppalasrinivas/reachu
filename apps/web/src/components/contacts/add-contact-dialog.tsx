@@ -36,15 +36,25 @@ const defaults: CreateContactForm = {
   groupIds: [],
 };
 
-export function AddContactDialog() {
+/** `prefill` starts the form with a phone and name, e.g. from an inbox conversation. */
+export function AddContactDialog({
+  prefill,
+  triggerLabel = 'Add contact',
+}: {
+  prefill?: { phone: string; firstName?: string };
+  triggerLabel?: string;
+} = {}) {
   const [open, setOpen] = useState(false);
+  const initial: CreateContactForm = prefill
+    ? { ...defaults, phone: prefill.phone, firstName: prefill.firstName ?? '' }
+    : defaults;
   const qc = useQueryClient();
   const groups = useQuery({
     queryKey: ['groups'],
     queryFn: () => apiFetch<ContactGroupDto[]>('/contact-groups'),
     enabled: open,
   });
-  const form = useForm({ resolver: zodResolver(createContactFormSchema), defaultValues: defaults });
+  const form = useForm({ resolver: zodResolver(createContactFormSchema), defaultValues: initial });
   const {
     register,
     handleSubmit,
@@ -59,6 +69,7 @@ export function AddContactDialog() {
       void qc.invalidateQueries({ queryKey: ['contacts'] });
       void qc.invalidateQueries({ queryKey: ['groups'] });
       void qc.invalidateQueries({ queryKey: ['dashboard'] });
+      void qc.invalidateQueries({ queryKey: ['inbox'] });
     },
   });
 
@@ -74,7 +85,7 @@ export function AddContactDialog() {
         groupIds: v.groupIds,
       });
       toast.success('Contact added');
-      reset(defaults);
+      reset(initial);
       setOpen(false);
     } catch (err) {
       handleFormError(err, setError);
@@ -86,12 +97,12 @@ export function AddContactDialog() {
       open={open}
       onOpenChange={(o) => {
         setOpen(o);
-        if (!o) reset(defaults);
+        if (!o) reset(initial);
       }}
     >
       <DialogTrigger asChild>
         <Button>
-          <Plus /> Add contact
+          <Plus /> {triggerLabel}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-xl">

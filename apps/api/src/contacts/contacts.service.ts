@@ -235,12 +235,22 @@ export class ContactsService {
     return toContactDto(contact);
   }
 
-  /** Hard delete (right to erasure). An opt-out survives in the suppression list, which is keyed by phone. */
+  /**
+   * Hard delete (right to erasure), with the inbox conversations of that phone. An opt-out
+   * survives in the suppression list, which is keyed by phone.
+   */
   async remove(actor: AuthUser, id: string, ctx: RequestContext): Promise<void> {
-    const { count } = await this.prisma.contact.deleteMany({
+    const contact = await this.prisma.contact.findFirst({
       where: { id, businessId: actor.businessId },
+      select: { phoneE164: true },
     });
-    if (count === 0) throw new NotFoundException('Contact not found');
+    if (!contact) throw new NotFoundException('Contact not found');
+    await this.prisma.$transaction([
+      this.prisma.contact.deleteMany({ where: { id, businessId: actor.businessId } }),
+      this.prisma.conversation.deleteMany({
+        where: { businessId: actor.businessId, phoneE164: contact.phoneE164 },
+      }),
+    ]);
     await this.audit.record({
       action: 'contact.delete',
       businessId: actor.businessId,
