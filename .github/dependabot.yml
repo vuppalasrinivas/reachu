@@ -1,0 +1,33 @@
+# Weekly dependency update pull requests. Minor and patch updates are grouped into one PR per
+# ecosystem to keep the noise down; major updates come one per PR. Security fixes are opened as
+# soon as an advisory is published (repository setting), not on this schedule.
+# The "Docker images" workflow runs every test on these PRs; nothing deploys until one is merged.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Kolkata
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Kolkata
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: docker
+    directory: /infrastructure/docker
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Kolkata

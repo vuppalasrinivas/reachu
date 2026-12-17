@@ -7,6 +7,9 @@ name: Docker images
 on:
   push:
     branches: [main]
+  # Pull requests (e.g. Dependabot's) run the tests only; images are built from main.
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +17,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: docker-images
+  group: docker-images-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -64,6 +67,7 @@ jobs:
 
   build:
     needs: test
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -35,7 +35,7 @@ Known limitations, carried into later phases:
 - The throttler store is in-memory (per instance). Move it to Redis before running several API replicas (phase 6).
 - Access tokens are stateless for 15 min, so a logout or role change takes effect at the next refresh.
 - No email verification, team invites or business switcher UI yet. The schema supports multiple businesses per user.
-- The web app sends basic security headers. A strict CSP is pending (phase 6).
+- The web app sends basic security headers, including HSTS. A strict CSP is pending (phase 6).
 - Docker images are single-stage-runtime and not size-optimised (phase 6).
 
 ## Phase 2: Dashboard & contacts ✅
@@ -283,7 +283,7 @@ Architecture review:
 - [ ] Platform admin console (Reachu staff only): businesses, plans, usage, payments, suspend or unsuspend (extend `/platform`)
 - [ ] GST invoices for Reachu plans, emailed after each payment; decide on a free trial
 - [ ] DPDP Act: account and business deletion, data export, named grievance contact, consent notice in sign-up
-- [ ] Real privacy policy and terms pages (replace the placeholders)
+- [x] Real privacy policy, terms and contact pages (replace the placeholders); business details go in `apps/web/src/lib/site.ts`
 - [ ] Hindi UI (and other languages if customers ask)
 - [ ] Several businesses per user in the UI (the schema already supports it)
 
@@ -293,7 +293,8 @@ Architecture review:
 - [x] Uptime alerts: a scheduled GitHub Action checks the API, app and website every 10 minutes
 - [ ] Error tracking (Sentry free tier; needs an account and DSN)
 - [x] Restore a backup from S3 into a scratch database, and write down the steps (`restore-check.sh`)
-- [ ] Security review (OWASP ASVS L2), dependency audit, secret scanning
+- [x] Dependency audit (high findings fixed via npm `overrides`; the remaining moderate `glob` one is in exceljs's xlsx writer, which we never call), Dependabot alerts, security-fix PRs and weekly grouped updates (tests run on every PR), secret scanning with push protection, git history checked for leaked keys, HSTS on the web app
+- [ ] Security review (OWASP ASVS L2)
 - [ ] Load test the send pipeline at 10,000 recipients; add analytics roll-ups if needed
 - [ ] Rate-limit the webhook endpoints at the edge; move throttling to Redis before running several API instances
 - [ ] Beta with a few businesses, then switch Cashfree, Meta and SES to live
