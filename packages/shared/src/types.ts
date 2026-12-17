@@ -47,6 +47,8 @@ export interface AuthSessionDto {
   user: UserDto;
   business: BusinessDto;
   role: MemberRole;
+  /** Listed in PLATFORM_ADMIN_EMAILS: may open the server & AWS page. Set by /auth/me. */
+  platformAdmin?: boolean;
 }
 
 export interface BusinessMemberDto {

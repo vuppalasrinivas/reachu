@@ -41,6 +41,9 @@ aws iam put-role-policy --role-name "$NAME-server" --policy-name backups --polic
   "{\"Version\":\"2012-10-17\",\"Statement\":[
     {\"Effect\":\"Allow\",\"Action\":[\"s3:PutObject\",\"s3:GetObject\"],\"Resource\":\"arn:aws:s3:::$BUCKET/*\"},
     {\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::$BUCKET\"}]}"
+# Read-only and free: the Server & AWS page's credits, free tier use, billing estimate, S3 sizes.
+aws iam put-role-policy --role-name "$NAME-server" --policy-name platform-status --policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["freetier:GetAccountPlanState","freetier:GetFreeTierUsage","cloudwatch:GetMetricStatistics"],"Resource":"*"}]}'
 aws iam create-instance-profile --instance-profile-name "$NAME-server" >/dev/null
 aws iam add-role-to-instance-profile --instance-profile-name "$NAME-server" --role-name "$NAME-server"
 

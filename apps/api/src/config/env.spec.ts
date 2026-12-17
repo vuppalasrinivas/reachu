@@ -19,6 +19,14 @@ const prodMeta = {
 };
 
 describe('loadEnv', () => {
+  it('reads the platform admin emails as a lower-cased list', () => {
+    expect(loadEnv(base).PLATFORM_ADMIN_EMAILS).toEqual([]);
+    expect(
+      loadEnv({ ...base, PLATFORM_ADMIN_EMAILS: ' Me@Example.com, ops@example.com ,' })
+        .PLATFORM_ADMIN_EMAILS,
+    ).toEqual(['me@example.com', 'ops@example.com']);
+  });
+
   it('applies defaults', () => {
     const env = loadEnv(base);
     expect(env.PORT).toBe(4000);

@@ -11,6 +11,7 @@ import { ContactsModule } from './contacts/contacts.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { PlansModule } from './plans/plans.module';
+import { PlatformModule } from './platform/platform.module';
 import { TeamModule } from './team/team.module';
 import { UsersModule } from './users/users.module';
 import { WebhooksModule } from './webhooks/webhooks.controller';
@@ -51,6 +52,7 @@ import { QueueModule } from './queue/queue.module';
     PlansModule,
     NotificationsModule,
     TeamModule,
+    PlatformModule,
   ],
   controllers: [HealthController],
   providers: [

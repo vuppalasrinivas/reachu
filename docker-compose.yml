@@ -21,6 +21,8 @@ x-app-env: &app-env
   CASHFREE_CLIENT_ID: ${CASHFREE_CLIENT_ID:-}
   CASHFREE_CLIENT_SECRET: ${CASHFREE_CLIENT_SECRET:-}
   CASHFREE_ENV: ${CASHFREE_ENV:-sandbox}
+  # Who may open the Server & AWS page (no status file locally, so its parts say so).
+  PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
 
 services:
   postgres:

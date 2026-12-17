@@ -21,3 +21,9 @@ process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN = 'e2e-verify-token-0123456789';
 process.env.CASHFREE_CLIENT_ID = 'cf-e2e-client';
 process.env.CASHFREE_CLIENT_SECRET = 'cf-e2e-client-secret';
 process.env.CASHFREE_ENV = 'sandbox';
+// Server & AWS page: one platform admin, and a status file the tests write.
+process.env.PLATFORM_ADMIN_EMAILS = 'Platform-Admin@example.com';
+process.env.PLATFORM_STATUS_FILE = require('node:path').join(
+  require('node:os').tmpdir(),
+  `reachu-platform-status-e2e-${process.pid}.json`,
+);

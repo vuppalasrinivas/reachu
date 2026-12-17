@@ -53,6 +53,9 @@ describe('pruneAuditLogs', () => {
 
 describe('pruneNotifications', () => {
   it('deletes notifications older than 90 days, read or not', async () => {
+    // Today, so notifications other tests just created are not old enough to go.
+    const now = new Date();
+    const ago = (n: number) => new Date(now.getTime() - n * 86_400_000);
     const user = await prisma.user.create({
       data: { email: `prune-${Date.now()}@example.com`, passwordHash: 'x', fullName: 'P' },
     });
@@ -61,12 +64,12 @@ describe('pruneNotifications', () => {
       userId: user.id,
       title: `${days} days`,
       lines: [],
-      createdAt: daysAgo(days),
-      readAt: read ? daysAgo(days) : null,
+      createdAt: ago(days),
+      readAt: read ? ago(days) : null,
     });
     await prisma.notification.createMany({ data: [row(91), row(120, true), row(89), row(1)] });
 
-    expect(await pruneNotifications(prisma, NOW)).toBe(2);
+    expect(await pruneNotifications(prisma, now)).toBe(2);
     const left = await prisma.notification.findMany({
       where: { userId: user.id },
       orderBy: { createdAt: 'asc' },

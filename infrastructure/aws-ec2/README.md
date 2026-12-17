@@ -20,7 +20,7 @@ new one (about 30 minutes).
 | ------------------------- | ------------ | -------------------------------------------------------- |
 | `provision.sh`            | your machine | One-time: creates the AWS resources                      |
 | `setup-server.sh`         | server       | First boot: Docker, AWS CLI, swap, nightly backup cron   |
-| `deploy.sh`               | your machine | Every release: server pulls HEAD's images, gets settings  |
+| `deploy.sh`               | your machine | Every release: server pulls HEAD's images, gets settings |
 | `server-deploy.sh`        | server       | Back up, migrate, restart                                |
 | `backup.sh`               | server       | `pg_dump` to S3                                          |
 | `docker-compose.prod.yml` | server       | The production stack                                     |
@@ -53,7 +53,7 @@ new one (about 30 minutes).
    Fill in every value (the file explains how to generate each one). Save a copy in a password
    manager.
 4. **Commit and push** to `main`: `deploy.sh` deploys the pushed `HEAD`, using the images that the
-   *Docker images* workflow builds for it. After the first run, open the repository's **Packages**
+   _Docker images_ workflow builds for it. After the first run, open the repository's **Packages**
    (`reachu-api`, `reachu-worker`, `reachu-web`) → Package settings → Change visibility → **Public**,
    so the server can pull them without a token. They contain no secrets.
 5. **Deploy:**
@@ -101,6 +101,45 @@ aws s3 cp s3://<bucket>/postgres/<file>.dump - \
   | dc exec -T postgres pg_restore -U reachu -d reachu --clean --if-exists --no-owner
 dc start api worker
 ```
+
+## Server & AWS page
+
+The app's **Server & AWS** page (`/platform`, shown only to `PLATFORM_ADMIN_EMAILS`) shows the
+Free plan's credits and end date, this month's estimated AWS charges, free tier usage, the backup
+bucket's size, and the server's disk and memory. `collect-status.py` gathers them every hour on
+the server (cron installed by `server-deploy.sh`) with the server's IAM role, using only free APIs:
+Cost Explorer is not used because it costs $0.01 per request.
+
+One-time setup:
+
+1. **IAM:** add this inline policy, named `platform-status`, to the `reachu-server` role (IAM →
+   Roles → reachu-server → Add permissions → Create inline policy → JSON). New servers get it from
+   `provision.sh`.
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": [
+           "freetier:GetAccountPlanState",
+           "freetier:GetFreeTierUsage",
+           "cloudwatch:GetMetricStatistics"
+         ],
+         "Resource": "*"
+       }
+     ]
+   }
+   ```
+
+2. **Billing estimate:** Billing and Cost Management → Billing preferences → Alert preferences →
+   turn on **Receive CloudWatch billing alerts**. AWS publishes the first figure within a day.
+3. **Who sees it:** set `PLATFORM_ADMIN_EMAILS=<your login email>` in `.env.production`, then
+   deploy.
+
+Run it by hand with `python3 /opt/reachu/app/infrastructure/aws-ec2/collect-status.py`; its log is
+`/opt/reachu/status.log`.
 
 ## Never
 

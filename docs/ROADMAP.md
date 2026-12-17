@@ -279,7 +279,8 @@ Architecture review:
 
 ## Phase 11: Running the business (month 5)
 
-- [ ] Platform admin console (Reachu staff only): businesses, plans, usage, payments, suspend or unsuspend
+- [x] Server & AWS page (`/platform`, `PLATFORM_ADMIN_EMAILS` only): Free plan credits and end date, estimated AWS charges, free tier use, backup bucket size, disk and memory; collected hourly on the server from free AWS APIs
+- [ ] Platform admin console (Reachu staff only): businesses, plans, usage, payments, suspend or unsuspend (extend `/platform`)
 - [ ] GST invoices for Reachu plans, emailed after each payment; decide on a free trial
 - [ ] DPDP Act: account and business deletion, data export, named grievance contact, consent notice in sign-up
 - [ ] Real privacy policy and terms pages (replace the placeholders)

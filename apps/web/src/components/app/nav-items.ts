@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   LifeBuoy,
   Megaphone,
+  Server,
   ScrollText,
   Settings,
   Smartphone,
@@ -21,6 +22,8 @@ export interface NavItem {
   icon: LucideIcon;
   /** Hidden from plain members (the API refuses them too). */
   adminOnly?: boolean;
+  /** Only for PLATFORM_ADMIN_EMAILS (the person running Reachu), not for customers. */
+  platformOnly?: boolean;
 }
 
 export const NAV_ITEMS: NavItem[] = [
@@ -37,4 +40,5 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/settings', label: 'Business Settings', icon: Settings },
   { href: '/audit-log', label: 'Audit Log', icon: ScrollText, adminOnly: true },
   { href: '/help', label: 'Help & Support', icon: LifeBuoy },
+  { href: '/platform', label: 'Server & AWS', icon: Server, platformOnly: true },
 ];

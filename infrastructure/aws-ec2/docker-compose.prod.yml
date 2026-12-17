@@ -27,6 +27,8 @@ x-app-env: &app-env
   CASHFREE_CLIENT_ID: ${CASHFREE_CLIENT_ID:-}
   CASHFREE_CLIENT_SECRET: ${CASHFREE_CLIENT_SECRET:-}
   CASHFREE_ENV: ${CASHFREE_ENV:-sandbox}
+  # Server & AWS page (/platform): who may see it. The status comes from collect-status.py.
+  PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
 
 services:
   postgres:
@@ -75,6 +77,8 @@ services:
     build: { context: ../.., dockerfile: infrastructure/docker/Dockerfile, target: api }
     restart: unless-stopped
     environment: *app-env
+    # Written hourly on the host by collect-status.py (see server-deploy.sh).
+    volumes: ['/opt/reachu/status:/run/reachu-status:ro']
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }

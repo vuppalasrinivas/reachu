@@ -6,6 +6,7 @@ export * from './import';
 export * from './optout';
 export * from './phone';
 export * from './plans';
+export * from './platform';
 export * from './queues';
 export * from './schemas/analytics';
 export * from './schemas/audit';

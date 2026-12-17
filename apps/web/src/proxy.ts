@@ -34,6 +34,7 @@ export const config = {
     '/settings/:path*',
     '/plan/:path*',
     '/notifications/:path*',
+    '/platform/:path*',
     '/audit-log/:path*',
     '/help/:path*',
   ],

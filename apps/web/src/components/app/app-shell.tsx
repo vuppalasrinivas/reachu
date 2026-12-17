@@ -15,7 +15,10 @@ import { VerifyEmailBanner } from './verify-email-banner';
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const { session } = useSession();
-  const items = NAV_ITEMS.filter((i) => !i.adminOnly || session.role !== 'member');
+  const items = NAV_ITEMS.filter(
+    (i) =>
+      (!i.adminOnly || session.role !== 'member') && (!i.platformOnly || session.platformAdmin),
+  );
   return (
     <nav aria-label="Main" className="grid gap-0.5">
       {items.map(({ href, label, icon: Icon }) => {

@@ -23,6 +23,7 @@ import { AuditService } from '../audit/audit.service';
 import type { AuthUser, RequestContext } from '../common/types';
 import { generateToken, sha256 } from '../common/utils/crypto';
 import { toBusinessDto, toUserDto } from '../mappers';
+import { isPlatformAdmin } from '../platform/platform.module';
 import { PrismaService } from '../prisma/prisma.service';
 import { EMAIL_QUEUE } from '../queue/queue.module';
 import type { IssuedTokens } from './cookies';
@@ -279,6 +280,7 @@ export class AuthService {
       user: toUserDto(membership.user),
       business: toBusinessDto(membership.business),
       role: membership.role,
+      platformAdmin: isPlatformAdmin(this.env, membership.user.email),
     };
   }
 }

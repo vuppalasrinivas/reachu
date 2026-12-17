@@ -32,6 +32,15 @@ export const envSchema = z
     /** Also signs Cashfree's webhooks. */
     CASHFREE_CLIENT_SECRET: optional,
     CASHFREE_ENV: z.enum(['sandbox', 'production']).default('sandbox'),
+    /** Comma-separated emails that may open the server & AWS page (/platform). */
+    PLATFORM_ADMIN_EMAILS: optional.transform((v) =>
+      (v ?? '')
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+    /** Written hourly on the server by infrastructure/aws-ec2/collect-status.py. */
+    PLATFORM_STATUS_FILE: z.string().default('/run/reachu-status/status.json'),
   })
   .superRefine((env, ctx) => {
     refineWhatsAppEnv(env, ctx);

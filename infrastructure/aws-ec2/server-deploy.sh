@@ -18,6 +18,14 @@ bash infrastructure/aws-ec2/backup.sh
 echo "==> Running database migrations"
 dc run --rm migrate
 
+# Server & AWS page: the status file the API reads, refreshed hourly by the server's IAM role.
+mkdir -p /opt/reachu/status
+CRON='7 * * * * ubuntu python3 /opt/reachu/app/infrastructure/aws-ec2/collect-status.py >> /opt/reachu/status.log 2>&1'
+if [ "$(cat /etc/cron.d/reachu-status 2>/dev/null)" != "$CRON" ]; then
+  echo "$CRON" | sudo tee /etc/cron.d/reachu-status >/dev/null
+fi
+python3 infrastructure/aws-ec2/collect-status.py || echo "   (status collection failed; the page shows why)"
+
 echo "==> Starting the app"
 dc up -d --wait --remove-orphans --no-build
 
