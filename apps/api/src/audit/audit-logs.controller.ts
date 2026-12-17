@@ -82,7 +82,8 @@ export class AuditLogsController {
       }
       count += batch.length;
     }
-    res.end();
+    // Audited before the response ends, so the record exists once the download has finished
+    // (record() never throws).
     await this.audit.record({
       action: 'audit_log.export',
       businessId: user.businessId,
@@ -96,5 +97,6 @@ export class AuditLogsController {
       },
       context: ctx,
     });
+    res.end();
   }
 }

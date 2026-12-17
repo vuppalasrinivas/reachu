@@ -102,7 +102,8 @@ export class ContactsController {
       }
       count += batch.length;
     }
-    res.end();
+    // Audited before the response ends, so the record exists once the download has finished
+    // (record() never throws).
     await this.audit.record({
       action: 'contact.export',
       businessId: user.businessId,
@@ -110,6 +111,7 @@ export class ContactsController {
       metadata: { count, filters: { ...filters } },
       context: ctx,
     });
+    res.end();
   }
 
   @Post()
