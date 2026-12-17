@@ -16,7 +16,7 @@ const COLUMNS = [
     title: 'Company',
     links: [
       { label: 'About', href: '/#about' },
-      { label: 'Contact', href: `mailto:${SITE.contactEmail}` },
+      { label: 'Contact Us', href: '/contact' },
       { label: 'Login', href: '/login' },
     ],
   },

@@ -7,6 +7,7 @@ import {
   registerSchema,
   type AuthSessionDto,
 } from '@wa/shared';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
@@ -100,6 +101,17 @@ export function RegisterForm() {
       <Button type="submit" loading={isSubmitting} className="w-full">
         Create account
       </Button>
+      <p className="text-center text-xs text-muted-foreground">
+        By creating an account, you agree to our{' '}
+        <Link href="/terms" target="_blank" className="underline hover:text-foreground">
+          Terms of Service
+        </Link>{' '}
+        and{' '}
+        <Link href="/privacy" target="_blank" className="underline hover:text-foreground">
+          Privacy Policy
+        </Link>
+        .
+      </p>
     </form>
   );
 }
