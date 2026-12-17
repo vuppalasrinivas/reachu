@@ -1,6 +1,7 @@
-# Builds the api, worker and web images on every push to main and publishes them to GitHub
-# Container Registry as ghcr.io/<owner>/reachu-<target>:<commit sha> (and :latest).
-# infrastructure/aws-ec2/deploy.sh waits for this run, then has the server pull the images.
+# Runs lint, typecheck and every test suite, then (only if they pass) builds the api, worker and
+# web images on every push to main and publishes them to GitHub Container Registry as
+# ghcr.io/<owner>/reachu-<target>:<commit sha> (and :latest).
+# infrastructure/aws-ec2/deploy.sh waits for this run, so a failing test stops the deploy.
 name: Docker images
 
 on:
@@ -17,7 +18,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: wa
+          POSTGRES_PASSWORD: wa_ci_password
+          POSTGRES_DB: whatsapp_saas_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U wa" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # The e2e and integration suites read these (there is no .env file in CI).
+      DATABASE_URL_TEST: postgresql://wa:wa_ci_password@localhost:5432/whatsapp_saas_test?schema=public
+      DATABASE_URL: postgresql://wa:wa_ci_password@localhost:5432/whatsapp_saas_test?schema=public
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build:shared
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm test
+      - name: API end-to-end tests
+        run: npm run test:e2e -w @wa/api
+      - name: Worker integration tests
+        run: npm run test:e2e -w @wa/worker
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

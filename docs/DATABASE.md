@@ -413,6 +413,7 @@ Unique `(whatsapp_account_id, period_start, category, market, pricing_type)`; in
 - Billing sync: delete the account's `billing_actuals` for the window, insert Meta's figures, update the account and reconcile `message_charges` in one transaction.
 - Webhook apply: one transaction locks the `webhook_events` row (`FOR UPDATE`), skips it if already processed, locks the message (`FOR UPDATE`, scoped by `business_id`), moves `status`/`status_rank` only upward, fills timestamps with `LEAST`, adjusts the campaign counters by the difference between the old and new status, and sets `processed_at`. A duplicate job or crash can never apply an event twice.
 - STOP reply: suppression entry (`createMany … skipDuplicates`), contact `opted_out` with a `contact_consents` row (`source = whatsapp_opt_out`), campaign `opted_out_count` and an audit row, in one transaction.
+- START reply after STOP: deletes the `opt_out_keyword` suppression entry (never one with another reason), restores the categories the STOP withdrew while that STOP is still the contact's latest consent record (`source = whatsapp_opt_in`), and writes an audit row, in one transaction. A STOP or START older than an applied opposite keyword changes nothing.
 
 ## Data protection (DPDP Act 2023)
 
@@ -420,6 +421,6 @@ Unique `(whatsapp_account_id, period_start, category, market, pricing_type)`; in
 - Consent evidence lives in `contact_consents`. Opt-outs are honoured immediately through `suppression_list`.
 - Erasure: deleting a contact hard-deletes it and its consent history and group memberships immediately. Its campaign recipient rows and messages are deleted with it; campaign counters keep counts only. An opt-out is preserved in `suppression_list` so the person is not messaged again if re-imported.
 - Import files are never stored; parsed rows are deleted from `contact_imports` when processing ends.
-- Replying STOP (or UNSUBSCRIBE, CANCEL, END, QUIT, OPT OUT, STOP ALL, STOP PROMOTIONS) withdraws consent at once and is recorded as evidence. Inbound message text is kept in `webhook_events.payload` (deleted 30 days after processing) and, for the latest reply to a campaign message, in `campaign_recipients.last_reply_text`, which the sweep clears 90 days after the reply. Both go when the contact is deleted.
+- Replying STOP (or UNSUBSCRIBE, CANCEL, END, QUIT, OPT OUT, STOP ALL, STOP PROMOTIONS) withdraws consent at once and is recorded as evidence. Replying START (or UNSTOP, SUBSCRIBE, RESUME, OPT IN) afterwards restores it, also recorded as evidence; "yes" does not count. Inbound message text is kept in `webhook_events.payload` (deleted 30 days after processing) and, for the latest reply to a campaign message, in `campaign_recipients.last_reply_text`, which the sweep clears 90 days after the reply. Both go when the contact is deleted.
 - Billing records (`message_charges`) keep no phone number or name. When a contact is erased, their links to the message and recipient become NULL and the amounts stay, as financial records. Billing CSV exports contain ids only.
 - Business deletion cascades all tenant data. Audit logs keep only ids.

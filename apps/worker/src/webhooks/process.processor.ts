@@ -1,5 +1,6 @@
 import {
   consentColumns,
+  consentFor,
   notOptedOut,
   rateFor,
   type ChargeStatus,
@@ -7,6 +8,7 @@ import {
   type PrismaClient,
 } from '@wa/db';
 import {
+  isOptInKeyword,
   isOptOutKeyword,
   MESSAGE_STATUS_RANK,
   templateCategoryOf,
@@ -33,6 +35,8 @@ export const REPLY_WINDOW_MS = 7 * 24 * 3_600_000;
 export const REPLY_TEXT_RETENTION_MS = 90 * 24 * 3_600_000;
 /** Consent source recorded when a contact opts out by replying STOP. */
 export const OPT_OUT_KEYWORD_SOURCE = 'whatsapp_opt_out';
+/** Consent source recorded when a contact undoes a STOP by replying START. */
+export const OPT_IN_KEYWORD_SOURCE = 'whatsapp_opt_in';
 
 /** Thrown so BullMQ retries: the message the status is about is not stored yet. */
 export class MessageNotFoundYetError extends Error {
@@ -49,6 +53,7 @@ export type ProcessOutcome =
   | 'unknown_template'
   | 'reply'
   | 'opt_out'
+  | 'opt_in'
   | 'ignored'
   | 'already_processed';
 
@@ -268,7 +273,7 @@ async function applyCharge(
  * A message from a contact. It counts as a reply to the latest campaign message they received
  * within 7 days; the latest reply's text is kept on that recipient for 90 days. An opt-out
  * keyword adds the number to the opt-out list and withdraws the contact's consent, with a
- * consent record as evidence.
+ * consent record as evidence. An opt-in keyword undoes an earlier opt-out keyword.
  */
 async function applyInbound(
   tx: Tx,
@@ -313,7 +318,25 @@ async function applyInbound(
     });
   }
 
+  if (isOptInKeyword(e.text)) {
+    return (await applyOptInKeyword(tx, businessId, phoneE164, contact, e, at))
+      ? 'opt_in'
+      : recipient
+        ? 'reply'
+        : 'ignored';
+  }
   if (!isOptOutKeyword(e.text)) return recipient ? 'reply' : 'ignored';
+
+  // Webhooks can arrive out of order: a STOP sent before a START that is already applied
+  // must not opt the contact out again.
+  if (
+    contact &&
+    (await tx.contactConsent.count({
+      where: { contactId: contact.id, source: OPT_IN_KEYWORD_SOURCE, recordedAt: { gt: at } },
+    }))
+  ) {
+    return 'stale';
+  }
 
   const { count: added } = await tx.suppressionEntry.createMany({
     data: [
@@ -363,6 +386,68 @@ async function applyInbound(
     });
   }
   return 'opt_out';
+}
+
+/**
+ * START after STOP: lifts the opt-out list entry that STOP added (never one the business added
+ * itself) and restores the consent that STOP withdrew, with a consent record as evidence. It
+ * restores consent only while the contact's latest consent record is that STOP, so an opt-out
+ * the business recorded later stands. Returns false when there was no STOP to undo.
+ */
+async function applyOptInKeyword(
+  tx: Tx,
+  businessId: string,
+  phoneE164: string,
+  contact: (Parameters<typeof consentFor>[0] & { id: string }) | null,
+  e: WebhookMessageEvent,
+  at: Date,
+): Promise<boolean> {
+  const latest = contact
+    ? await tx.contactConsent.findFirst({
+        where: { contactId: contact.id },
+        orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
+        select: { source: true, status: true, categories: true, recordedAt: true },
+      })
+    : null;
+  const stop = latest?.source === OPT_OUT_KEYWORD_SOURCE ? latest : null;
+  // A START sent before the STOP (webhooks can arrive out of order) changes nothing.
+  if (stop && stop.recordedAt > at) return false;
+
+  const { count: lifted } = await tx.suppressionEntry.deleteMany({
+    where: { businessId, phoneE164, reason: 'opt_out_keyword' },
+  });
+  const restored =
+    contact && stop ? stop.categories.filter((c) => consentFor(contact, c) === 'opted_out') : [];
+  if (!lifted && !restored.length) return false;
+
+  const reply = `Replied "${(e.text ?? '').trim().slice(0, 40)}" on WhatsApp`;
+  if (contact && restored.length) {
+    await tx.contact.update({
+      where: { id: contact.id },
+      data: consentColumns(restored, 'opted_in', at),
+    });
+    await tx.contactConsent.create({
+      data: {
+        businessId,
+        contactId: contact.id,
+        status: 'opted_in',
+        categories: restored,
+        source: OPT_IN_KEYWORD_SOURCE,
+        proof: `${reply} after replying STOP (message ${e.messageId})`,
+        recordedAt: at,
+      },
+    });
+  }
+  await tx.auditLog.create({
+    data: {
+      businessId,
+      action: 'contact.opt_in_keyword',
+      entityType: contact ? 'contact' : 'suppression',
+      entityId: contact?.id ?? null,
+      metadata: { messageId: e.messageId, liftedOptOut: lifted > 0, restored },
+    },
+  });
+  return true;
 }
 
 /**

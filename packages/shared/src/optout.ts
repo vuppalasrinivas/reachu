@@ -15,13 +15,33 @@ export const OPT_OUT_KEYWORDS = [
   'STOP PROMOTIONS',
 ] as const;
 
-const KEYWORDS = new Set<string>(OPT_OUT_KEYWORDS);
+/**
+ * Replies that undo an earlier STOP. Matched the same way. Deliberately no "YES": a contact
+ * answering a question must not be opted back in.
+ */
+export const OPT_IN_KEYWORDS = [
+  'START',
+  'UNSTOP',
+  'SUBSCRIBE',
+  'RESUME',
+  'OPT IN',
+  'OPTIN',
+] as const;
 
-export function isOptOutKeyword(text: string | null | undefined): boolean {
-  if (!text) return false;
-  const normalised = text
+const OUT = new Set<string>(OPT_OUT_KEYWORDS);
+const IN = new Set<string>(OPT_IN_KEYWORDS);
+
+function normalise(text: string): string {
+  return text
     .toUpperCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
-  return KEYWORDS.has(normalised);
+}
+
+export function isOptOutKeyword(text: string | null | undefined): boolean {
+  return !!text && OUT.has(normalise(text));
+}
+
+export function isOptInKeyword(text: string | null | undefined): boolean {
+  return !!text && IN.has(normalise(text));
 }

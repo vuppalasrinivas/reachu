@@ -120,7 +120,7 @@ Meta retries a webhook that doesn't get `200` and may deliver events late, twice
 ## Compliance (India)
 
 - **DPDP Act 2023:** collect consent with notice, honour withdrawal, keep consent evidence, support erasure, and report breaches. The platform acts as a _data processor_ for each business, which is the _data fiduciary_ for its contacts.
-- **Meta WhatsApp Business Policy:** opt-in is mandatory before business-initiated messages. Opt-out requests must be honoured. Prohibited content categories apply. Replies such as STOP or UNSUBSCRIBE (direct Meta numbers) opt the person out automatically; for Wati numbers, record opt-outs in the app (suppression list or contact consent).
+- **Meta WhatsApp Business Policy:** opt-in is mandatory before business-initiated messages. Opt-out requests must be honoured. Prohibited content categories apply. Replies such as STOP or UNSUBSCRIBE (direct Meta numbers) opt the person out automatically, and START afterwards opts them back in; for Wati numbers, record opt-outs in the app (suppression list or contact consent).
 - **TRAI/TCCCPR** applies to SMS and voice, not WhatsApp, but the same consent hygiene is applied.
 
 ## npm packages (main)

@@ -1,0 +1,39 @@
+# Free uptime check: every 10 minutes, ask the API's health endpoint, the app and the website for
+# a good answer. A failed run makes GitHub email whoever last changed this schedule (Settings →
+# Notifications → Actions must allow failed-workflow emails). GitHub may start runs a few minutes
+# late, and pauses scheduled workflows after 60 days without a commit (re-enable under Actions).
+name: Uptime
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: uptime
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the API, app and website
+        run: |
+          failed=0
+          check() {
+            # Three tries a minute apart, so one slow answer or a deploy restart doesn't alert.
+            for try in 1 2 3; do
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$1" || true)
+              if [ "$code" = "$2" ]; then echo "OK    $1 ($code)"; return 0; fi
+              [ "$try" = 3 ] || sleep 60
+            done
+            echo "::error::$1 answered $code, expected $2"
+            failed=1
+          }
+          check https://app.reachu.online/api/v1/health 200
+          check https://app.reachu.online/login 200
+          check https://reachu.online/ 200
+          exit $failed

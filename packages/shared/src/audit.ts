@@ -57,6 +57,7 @@ const ACTION_LABELS: Record<string, string> = {
   'contact.opt_in': 'Recorded an opt-in',
   'contact.opt_out': 'Recorded an opt-out',
   'contact.opt_out_keyword': 'Contact replied STOP',
+  'contact.opt_in_keyword': 'Contact replied START after STOP',
   'contact_import.upload': 'Uploaded a contact file',
   'contact_import.commit': 'Started a contact import',
   'group.create': 'Created a group',

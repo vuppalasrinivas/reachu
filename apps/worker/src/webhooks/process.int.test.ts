@@ -14,6 +14,7 @@ import { sendToRecipient } from '../campaigns/send.processor';
 import {
   MISSING_MESSAGE_GRACE_MS,
   MessageNotFoundYetError,
+  OPT_IN_KEYWORD_SOURCE,
   OPT_OUT_KEYWORD_SOURCE,
   processWebhookEvent,
   storeWebhookEvents,
@@ -344,6 +345,142 @@ describe('inbound messages', () => {
     expect(
       await prisma.suppressionEntry.count({ where: { businessId, phoneE164: '+919876599999' } }),
     ).toBe(1);
+  });
+});
+
+describe('START after STOP', () => {
+  const t = (secondsAgo: number) => new Date(Date.now() - secondsAgo * 1000);
+  const suppressed = (phoneE164: string) =>
+    prisma.suppressionEntry.findUnique({
+      where: { businessId_phoneE164: { businessId, phoneE164 } },
+    });
+
+  it('lifts the opt-out, restores consent with evidence, and sends go through again', async () => {
+    const { campaign: c, contact } = await sentMessage('+919876544401');
+    expect(await deliver(inbound(contact.phoneE164, 'STOP', t(20)))).toEqual(['opt_out']);
+    expect(await deliver(inbound(contact.phoneE164, 'Start!', t(10)))).toEqual(['opt_in']);
+
+    expect(await suppressed(contact.phoneE164)).toBeNull();
+    expect(await prisma.contact.findUniqueOrThrow({ where: { id: contact.id } })).toMatchObject({
+      marketingConsent: 'opted_in',
+      utilityConsent: 'opted_in',
+    });
+    const latest = await prisma.contactConsent.findFirstOrThrow({
+      where: { contactId: contact.id },
+      orderBy: { recordedAt: 'desc' },
+    });
+    expect(latest).toMatchObject({
+      status: 'opted_in',
+      categories: ['marketing', 'utility'],
+      source: OPT_IN_KEYWORD_SOURCE,
+    });
+    expect(latest.proof).toContain('Replied "Start!" on WhatsApp after replying STOP');
+    expect(
+      await prisma.auditLog.count({ where: { businessId, action: 'contact.opt_in_keyword' } }),
+    ).toBe(1);
+    // The campaign's opt-out count is history: START does not take it back.
+    expect((await counters(c.id)).optedOutCount).toBe(1);
+
+    const next = await campaign();
+    const r = await prisma.campaignRecipient.create({
+      data: {
+        businessId,
+        campaignId: next.id,
+        contactId: contact.id,
+        phoneE164: contact.phoneE164,
+        status: 'queued',
+      },
+    });
+    const outcome = await sendToRecipient(
+      { prisma, providerFor: () => new MockWhatsAppProvider(), cipher },
+      { recipientId: r.id, campaignId: next.id, businessId },
+      { made: 0, max: 5 },
+    );
+    expect(outcome).not.toBe('skipped');
+  });
+
+  it('restores only the categories STOP withdrew', async () => {
+    const contact = await prisma.contact.create({
+      data: {
+        businessId,
+        phoneE164: '+919876544402',
+        marketingConsent: 'opted_out',
+        utilityConsent: 'opted_in',
+      },
+    });
+    await deliver(inbound(contact.phoneE164, 'STOP', t(20)));
+    expect(await deliver(inbound(contact.phoneE164, 'START', t(10)))).toEqual(['opt_in']);
+    expect(await prisma.contact.findUniqueOrThrow({ where: { id: contact.id } })).toMatchObject({
+      marketingConsent: 'opted_out',
+      utilityConsent: 'opted_in',
+    });
+  });
+
+  it('changes nothing without an earlier STOP, and never lifts an opt-out the business added', async () => {
+    const contact = await prisma.contact.create({
+      data: { businessId, phoneE164: '+919876544403', marketingConsent: 'unknown' },
+    });
+    expect(await deliver(inbound(contact.phoneE164, 'start'))).toEqual(['ignored']);
+    expect(await prisma.contact.findUniqueOrThrow({ where: { id: contact.id } })).toMatchObject({
+      marketingConsent: 'unknown',
+    });
+
+    await prisma.suppressionEntry.create({
+      data: { businessId, phoneE164: '+919876544404', reason: 'complaint' },
+    });
+    expect(await deliver(inbound('+919876544404', 'START'))).toEqual(['ignored']);
+    expect(await suppressed('+919876544404')).toMatchObject({ reason: 'complaint' });
+    expect(
+      await prisma.auditLog.count({
+        where: { businessId, action: 'contact.opt_in_keyword', entityId: contact.id },
+      }),
+    ).toBe(0);
+  });
+
+  it('keeps an opt-out the business recorded after the STOP', async () => {
+    const contact = await prisma.contact.create({
+      data: { businessId, phoneE164: '+919876544405', marketingConsent: 'opted_in' },
+    });
+    await deliver(inbound(contact.phoneE164, 'STOP', t(30)));
+    await prisma.contactConsent.create({
+      data: {
+        businessId,
+        contactId: contact.id,
+        status: 'opted_out',
+        categories: ['marketing'],
+        source: 'customer_request',
+        recordedAt: t(20),
+      },
+    });
+    expect(await deliver(inbound(contact.phoneE164, 'START', t(10)))).toEqual(['opt_in']);
+    expect(await suppressed(contact.phoneE164)).toBeNull();
+    expect(await prisma.contact.findUniqueOrThrow({ where: { id: contact.id } })).toMatchObject({
+      marketingConsent: 'opted_out',
+    });
+  });
+
+  it('lifts the opt-out for an unknown number', async () => {
+    await deliver(inbound('+919876544406', 'STOP', t(20)));
+    expect(await deliver(inbound('+919876544406', 'unstop', t(10)))).toEqual(['opt_in']);
+    expect(await suppressed('+919876544406')).toBeNull();
+  });
+
+  it('ignores START and STOP that arrive after a newer opposite reply', async () => {
+    const contact = await prisma.contact.create({
+      data: { businessId, phoneE164: '+919876544407', marketingConsent: 'opted_in' },
+    });
+    // START sent before STOP but delivered after it: they stay opted out.
+    await deliver(inbound(contact.phoneE164, 'STOP', t(20)));
+    expect(await deliver(inbound(contact.phoneE164, 'START', t(30)))).toEqual(['ignored']);
+    expect(await suppressed(contact.phoneE164)).not.toBeNull();
+
+    // STOP sent before a START that is already applied: they stay opted in.
+    expect(await deliver(inbound(contact.phoneE164, 'START', t(10)))).toEqual(['opt_in']);
+    expect(await deliver(inbound(contact.phoneE164, 'STOP', t(15)))).toEqual(['stale']);
+    expect(await suppressed(contact.phoneE164)).toBeNull();
+    expect(await prisma.contact.findUniqueOrThrow({ where: { id: contact.id } })).toMatchObject({
+      marketingConsent: 'opted_in',
+    });
   });
 });
 

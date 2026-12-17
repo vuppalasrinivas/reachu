@@ -55,6 +55,7 @@ const SYSTEM_SOURCE_LABELS: Record<string, string> = {
   suppression_list: 'Number is on the opt-out list',
   phone_changed: 'Phone number changed: consent reset',
   whatsapp_opt_out: 'Replied STOP on WhatsApp',
+  whatsapp_opt_in: 'Replied START on WhatsApp after STOP',
   import: 'Imported',
 };
 

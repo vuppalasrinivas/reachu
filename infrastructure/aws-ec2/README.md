@@ -10,8 +10,8 @@ Internet ─▶ Caddy :443 ─┬─ /api/*  ─▶ api :4000 ─┬─▶ Postg
                                                  └─ (internal network only)
 ```
 
-Images are built by GitHub Actions on every push to `main` and pulled by the server from GitHub
-Container Registry, so a deploy uploads only a few MB from your computer. About
+Images are built by GitHub Actions on every push to `main`, only after lint, typecheck and all
+tests pass, and pulled by the server from GitHub Container Registry, so a deploy uploads only a few MB from your computer. About
 $20–25/month in ap-south-1 (t3.small, 30 GB gp3, Elastic IP, S3); on the AWS Free plan it comes out
 of the credits. There is no failover: if the instance fails, restore from the latest S3 dump onto a
 new one (about 30 minutes).
@@ -23,6 +23,7 @@ new one (about 30 minutes).
 | `deploy.sh`               | your machine | Every release: server pulls HEAD's images, gets settings |
 | `server-deploy.sh`        | server       | Back up, migrate, restart                                |
 | `backup.sh`               | server       | `pg_dump` to S3                                          |
+| `restore-check.sh`        | server       | Restore the newest dump into a throwaway database, check |
 | `docker-compose.prod.yml` | server       | The production stack                                     |
 | `production.env.example`  | —            | Template for `.env.production`                           |
 
@@ -101,6 +102,24 @@ aws s3 cp s3://<bucket>/postgres/<file>.dump - \
   | dc exec -T postgres pg_restore -U reachu -d reachu --clean --if-exists --no-owner
 dc start api worker
 ```
+
+**Check the backups restore** (safe at any time; run it every month or after schema changes):
+
+```sh
+bash infrastructure/aws-ec2/restore-check.sh                    # the newest dump
+bash infrastructure/aws-ec2/restore-check.sh postgres/<file>.dump
+```
+
+It restores the dump into a throwaway Postgres container (no port, removed afterwards), then prints
+row counts per table next to the live database's. The live database is only read. Counts differ
+only by what changed since the backup; the first run (17 Dec 2026) took 8 seconds.
+
+## Uptime alerts
+
+`.github/workflows/uptime.yml` checks the API health endpoint, the app's login page and the website
+every 10 minutes from GitHub, free. When a check fails three times a minute apart, the run fails
+and GitHub emails whoever last changed that schedule, if failed-workflow emails are on (GitHub →
+Settings → Notifications → Actions). Run it by hand from the Actions tab to test.
 
 ## Server & AWS page
 

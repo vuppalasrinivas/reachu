@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isOptOutKeyword } from './optout';
+import { isOptInKeyword, isOptOutKeyword } from './optout';
 
 describe('isOptOutKeyword', () => {
   it('matches keywords regardless of case, punctuation and spacing', () => {
@@ -26,5 +26,26 @@ describe('isOptOutKeyword', () => {
       undefined,
     ])
       expect(isOptOutKeyword(t), String(t)).toBe(false);
+  });
+});
+
+describe('isOptInKeyword', () => {
+  it('matches keywords regardless of case, punctuation and spacing', () => {
+    for (const t of [
+      'START',
+      'start',
+      ' Start! ',
+      'unstop',
+      'Subscribe',
+      'opt-in',
+      'OPTIN',
+      'resume',
+    ])
+      expect(isOptInKeyword(t), t).toBe(true);
+  });
+
+  it('does not match yes, longer messages or opt-out keywords', () => {
+    for (const t of ['yes', 'Yes please', 'when does the sale start?', 'STOP', 'started', '', null])
+      expect(isOptInKeyword(t), String(t)).toBe(false);
   });
 });

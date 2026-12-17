@@ -250,7 +250,7 @@ Architecture review:
 - [x] In-app notifications: the same notices, with a bell and unread count, read state per person, kept 90 days (migration `notifications`)
 - [ ] Notification preferences (opt out of some emails), and a reminder a few days before a cancelled plan ends
 - [ ] Switching between businesses, so one login can belong to several (invites currently refuse an email that has another business)
-- [ ] START keyword: re-subscribe after STOP, recorded as consent evidence
+- [x] START keyword: re-subscribe after STOP, recorded as consent evidence (START, UNSTOP, SUBSCRIBE, RESUME, OPT IN; never lifts an opt-out the business added)
 
 ## Phase 8: Shared inbox (months 2–3)
 
@@ -289,9 +289,10 @@ Architecture review:
 
 ## Phase 12: Launch hardening (month 6)
 
-- [ ] Run lint, typecheck and tests in GitHub Actions before images are built (today images are built without tests)
-- [ ] Error tracking (Sentry) and uptime alerts
-- [ ] Restore a backup from S3 into a scratch database, and write down the steps
+- [x] Run lint, typecheck and tests in GitHub Actions before images are built (a failing test stops the deploy)
+- [x] Uptime alerts: a scheduled GitHub Action checks the API, app and website every 10 minutes
+- [ ] Error tracking (Sentry free tier; needs an account and DSN)
+- [x] Restore a backup from S3 into a scratch database, and write down the steps (`restore-check.sh`)
 - [ ] Security review (OWASP ASVS L2), dependency audit, secret scanning
 - [ ] Load test the send pipeline at 10,000 recipients; add analytics roll-ups if needed
 - [ ] Rate-limit the webhook endpoints at the edge; move throttling to Redis before running several API instances
