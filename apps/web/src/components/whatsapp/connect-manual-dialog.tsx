@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -35,6 +36,7 @@ export function ConnectManualDialog({
   onConnected: (account: WhatsAppAccountDto) => void;
 }) {
   const [showToken, setShowToken] = useState(false);
+  const [ownApp, setOwnApp] = useState(false);
   const {
     register,
     handleSubmit,
@@ -44,17 +46,22 @@ export function ConnectManualDialog({
     formState: { errors, isSubmitting },
   } = useForm<ManualConnectInput>({
     resolver: zodResolver(manualConnectSchema),
-    defaultValues: { wabaId: '', phoneNumberId: '', accessToken: '' },
+    defaultValues: { wabaId: '', phoneNumberId: '', accessToken: '', appId: '', appSecret: '' },
   });
 
-  const submit = handleSubmit(async (values) => {
+  const submit = handleSubmit(async ({ appId, appSecret, ...values }) => {
     try {
       const account = await apiFetch<WhatsAppAccountDto>('/whatsapp/accounts/manual', {
         method: 'POST',
-        body: values,
+        body: ownApp ? { ...values, appId, appSecret } : values,
       });
-      toast.success(`Connected ${account.displayPhoneNumber}`);
+      toast.success(
+        account.ownApp
+          ? `Connected ${account.displayPhoneNumber}. Now add the webhook to your Meta app.`
+          : `Connected ${account.displayPhoneNumber}`,
+      );
       reset();
+      setOwnApp(false);
       onOpenChange(false);
       onConnected(account);
     } catch (err) {
@@ -118,6 +125,58 @@ export function ConnectManualDialog({
               </div>
             )}
           </FormField>
+          {!demo && (
+            <label className="flex items-start gap-2 text-sm">
+              <Checkbox
+                className="mt-0.5"
+                checked={ownApp}
+                onChange={(e) => {
+                  setOwnApp(e.target.checked);
+                  if (!e.target.checked) {
+                    setValue('appId', '');
+                    setValue('appSecret', '');
+                  }
+                }}
+              />
+              <span>
+                This token is from my own Meta app
+                <span className="block text-muted-foreground">
+                  Reachu then receives replies and delivery reports from your app. We’ll show the
+                  webhook to add to it.
+                </span>
+              </span>
+            </label>
+          )}
+          {ownApp && (
+            <>
+              <FormField
+                id="appId"
+                label="App ID"
+                error={errors.appId?.message}
+                hint="Meta app → App settings → Basic."
+              >
+                {(a) => (
+                  <Input inputMode="numeric" autoComplete="off" {...a} {...register('appId')} />
+                )}
+              </FormField>
+              <FormField
+                id="appSecret"
+                label="App secret"
+                error={errors.appSecret?.message}
+                hint="Same page (click Show). Stored encrypted; used only to check that webhooks really come from your app."
+              >
+                {(a) => (
+                  <Input
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    {...a}
+                    {...register('appSecret')}
+                  />
+                )}
+              </FormField>
+            </>
+          )}
         </form>
         <DialogFooter>
           {demo && (

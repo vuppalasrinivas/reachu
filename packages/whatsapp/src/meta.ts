@@ -141,13 +141,14 @@ export class MetaCloudProvider implements WhatsAppProvider {
     const { appId, appSecret } = this.config;
     if (!appId || !appSecret) return null;
     const res = await this.request<{
-      data: { is_valid: boolean; expires_at?: number; scopes?: string[] };
+      data: { is_valid: boolean; expires_at?: number; scopes?: string[]; app_id?: string };
     }>('debug_token', { token: `${appId}|${appSecret}`, query: { input_token: accessToken } });
     const exp = res.data.expires_at ?? 0;
     return {
       valid: res.data.is_valid,
       expiresAt: exp > 0 ? new Date(exp * 1000) : null,
       scopes: res.data.scopes ?? [],
+      ...(res.data.app_id ? { appId: String(res.data.app_id) } : {}),
     };
   }
 

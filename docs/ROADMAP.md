@@ -114,6 +114,7 @@ Known limitations, carried into later phases:
 - **The real Meta API was not exercised.** `MetaCloudProvider` is tested against mocked HTTP responses shaped like Meta's documentation, but no test has called Meta itself. When first connecting a real test number, check the requested phone-number fields (`messaging_limit_tier`, `platform_type`) and the template fields (`parameter_format`, `rejected_reason`). If Meta rejects one, connect or sync fails with Meta's message.
 - **Wati was exercised only partly.** A real call with a fake key confirmed that the V3 channels path exists and returns 401. Responses with a valid key, and the template conversion, are tested against Wati's documented examples only. Wati doesn't document button `type` or template `status` values, so unknown values fall back safely (quick reply / not sendable).
 - **Embedded Signup is implemented but untested end to end.** It needs a Meta app approved as a Tech Provider.
+- **Until then, businesses connect with their own Meta app** (App ID and secret on the manual connection), and Reachu takes that app's webhooks on a per-number URL. Not yet tried end to end with a real second business.
 - **No periodic template sync.** Templates refresh on connect and on demand. Phase 5 webhooks (`message_template_status_update`) will push status changes.
 - **Templates are created in WhatsApp Manager, not in the app.** Media headers show a placeholder; media upload comes with campaigns (Phase 4, S3).
 - **Disconnect deletes the token but doesn't unsubscribe the app from the WABA at Meta.**

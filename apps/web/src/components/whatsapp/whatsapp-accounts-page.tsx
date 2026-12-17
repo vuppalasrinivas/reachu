@@ -29,6 +29,7 @@ import { AccountStatusBadge, SimulatedBadge, qualityLabel, tierLabel } from './b
 import { ConnectManualDialog } from './connect-manual-dialog';
 import { ConnectWatiDialog } from './connect-wati-dialog';
 import { EmbeddedSignupButton } from './embedded-signup-button';
+import { OwnAppWebhook } from './own-app-webhook';
 import { useWhatsAppAccounts } from './use-whatsapp-accounts';
 
 const WEEK_MS = 7 * 86_400_000;
@@ -214,7 +215,16 @@ function AccountCard({
   const expiresSoon = a.tokenExpiresAt && Date.parse(a.tokenExpiresAt) - Date.now() < WEEK_MS;
   const wati = a.provider === 'wati';
   const rows: [string, React.ReactNode][] = [
-    ['Connected via', wati ? 'Wati' : a.isSimulated ? 'Simulated (demo)' : 'Meta Cloud API'],
+    [
+      'Connected via',
+      wati
+        ? 'Wati'
+        : a.isSimulated
+          ? 'Simulated (demo)'
+          : a.ownApp
+            ? 'Meta Cloud API (your own app)'
+            : 'Meta Cloud API',
+    ],
     ...(wati
       ? []
       : ([
@@ -300,6 +310,7 @@ function AccountCard({
             The access token expires soon. Reconnect with a system-user token that does not expire.
           </p>
         )}
+        {a.ownApp && isAdmin && !disconnected && <OwnAppWebhook ownApp={a.ownApp} />}
         <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm">
           {rows.map(([k, v]) => (
             <div key={k} className="contents">

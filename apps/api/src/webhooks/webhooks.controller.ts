@@ -5,6 +5,8 @@ import {
   Headers,
   HttpCode,
   Module,
+  Param,
+  ParseUUIDPipe,
   Post,
   Query,
   Req,
@@ -13,6 +15,7 @@ import {
 import { SkipThrottle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { Public } from '../common/decorators/public.decorator';
+import { WhatsAppModule } from '../whatsapp/whatsapp.module';
 import { WebhooksService } from './webhooks.service';
 
 /**
@@ -43,7 +46,33 @@ export class WebhooksController {
   ): Promise<{ received: number }> {
     return this.webhooks.receive(req.rawBody, signature, req.body);
   }
+
+  /** For a business that connected a number with its own Meta app (see ownApp on the account). */
+  @Get('whatsapp/accounts/:accountId')
+  @Header('Content-Type', 'text/plain; charset=utf-8')
+  verifyAccount(
+    @Param('accountId', new ParseUUIDPipe({ version: '7' })) accountId: string,
+    @Query('hub.mode') mode: unknown,
+    @Query('hub.verify_token') token: unknown,
+    @Query('hub.challenge') challenge: unknown,
+  ): Promise<string> {
+    return this.webhooks.verifyAccountSubscription(accountId, mode, token, challenge);
+  }
+
+  @Post('whatsapp/accounts/:accountId')
+  @HttpCode(200)
+  receiveForAccount(
+    @Param('accountId', new ParseUUIDPipe({ version: '7' })) accountId: string,
+    @Req() req: RawBodyRequest<Request>,
+    @Headers('x-hub-signature-256') signature: string | undefined,
+  ): Promise<{ received: number }> {
+    return this.webhooks.receiveForAccount(accountId, req.rawBody, signature, req.body);
+  }
 }
 
-@Module({ controllers: [WebhooksController], providers: [WebhooksService] })
+@Module({
+  imports: [WhatsAppModule],
+  controllers: [WebhooksController],
+  providers: [WebhooksService],
+})
 export class WebhooksModule {}

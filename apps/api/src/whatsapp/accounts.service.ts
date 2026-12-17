@@ -7,7 +7,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { Prisma, type WhatsAppAccount } from '@wa/db';
 import type {
   EmbeddedSignupInput,
@@ -19,6 +19,7 @@ import type {
 } from '@wa/shared';
 import { parseWatiBaseUrl } from '@wa/shared';
 import {
+  MetaCloudProvider,
   WhatsAppApiError,
   createProviderForAccount,
   type PhoneNumberInfo,
@@ -39,6 +40,12 @@ import { TOKEN_CIPHER, WATI_PROVIDER_FACTORY, WHATSAPP_PROVIDER } from './whatsa
 const withCount = {
   _count: { select: { templates: { where: { status: { not: 'deleted' } } } } },
 } as const;
+
+/** A business's own Meta app, when it connects with that app's token instead of ours. */
+interface OwnApp {
+  appId: string;
+  appSecret: string;
+}
 
 function fieldError(field: string, message: string): BadRequestException {
   return new BadRequestException({ message, fieldErrors: { [field]: [message] } });
@@ -84,7 +91,7 @@ export class WhatsAppAccountsService {
       include: withCount,
       orderBy: [{ disconnectedAt: { sort: 'desc', nulls: 'first' } }, { connectedAt: 'desc' }],
     });
-    return rows.map(toAccountDto);
+    return rows.map((r) => toAccountDto(r, this.env.WEB_APP_URL));
   }
 
   connectManual(
@@ -92,7 +99,9 @@ export class WhatsAppAccountsService {
     input: ManualConnectInput,
     ctx: RequestContext,
   ): Promise<WhatsAppAccountDto> {
-    return this.connect(actor, { ...input, expiresAt: null, method: 'manual' }, ctx);
+    const { appId, appSecret, ...rest } = input;
+    const ownApp = appId && appSecret ? { appId, appSecret } : null;
+    return this.connect(actor, { ...rest, ownApp, expiresAt: null, method: 'manual' }, ctx);
   }
 
   async connectEmbedded(
@@ -115,6 +124,7 @@ export class WhatsAppAccountsService {
         phoneNumberId: input.phoneNumberId,
         accessToken,
         expiresAt,
+        ownApp: null,
         method: 'embedded_signup',
       },
       ctx,
@@ -123,7 +133,9 @@ export class WhatsAppAccountsService {
 
   /**
    * Validates the credentials against WhatsApp, stores the token encrypted and queues a
-   * template sync. A number connected to another business is refused.
+   * template sync. A number connected to another business is refused. With ownApp, the token
+   * belongs to the business's own Meta app: it is inspected with that app's credentials, and
+   * that app is subscribed to the WABA so its webhooks start.
    */
   private async connect(
     actor: AuthUser,
@@ -132,23 +144,30 @@ export class WhatsAppAccountsService {
       phoneNumberId: string;
       accessToken: string;
       expiresAt: Date | null;
+      ownApp: OwnApp | null;
       method: 'manual' | 'embedded_signup';
     },
     ctx: RequestContext,
   ): Promise<WhatsAppAccountDto> {
     const { businessId } = actor;
-    const { wabaId, phoneNumberId, accessToken } = input;
+    const { wabaId, phoneNumberId, accessToken, ownApp } = input;
     const existing = await this.prisma.whatsAppAccount.findUnique({ where: { phoneNumberId } });
     if (existing && existing.businessId !== businessId) throw this.takenError('phoneNumberId');
 
-    const tokenInfo = await this.call(() => this.provider.inspectToken(accessToken));
+    const provider = ownApp ? this.ownAppProvider(ownApp) : this.provider;
+    const tokenInfo = await this.call(
+      () => provider.inspectToken(accessToken),
+      ownApp ? { tokenField: 'appSecret' } : {},
+    );
     if (tokenInfo && !tokenInfo.valid)
       throw fieldError('accessToken', 'This access token is invalid or has expired');
-    const phone = await this.call(() => this.provider.getPhoneNumber(accessToken, phoneNumberId), {
+    if (ownApp && tokenInfo?.appId && tokenInfo.appId !== ownApp.appId)
+      throw fieldError('appId', 'This access token was made for a different Meta app');
+    const phone = await this.call(() => provider.getPhoneNumber(accessToken, phoneNumberId), {
       notFound: ['phoneNumberId', 'No phone number with this ID is visible to this token'],
     });
     const belongs = await this.call(
-      () => this.provider.wabaHasPhoneNumber(accessToken, wabaId, phoneNumberId),
+      () => provider.wabaHasPhoneNumber(accessToken, wabaId, phoneNumberId),
       {
         notFound: ['wabaId', 'No WhatsApp Business Account with this ID is visible to this token'],
       },
@@ -172,6 +191,9 @@ export class WhatsAppAccountsService {
         const pin = String(randomInt(0, 1_000_000)).padStart(6, '0');
         await this.call(() => this.provider.registerPhoneNumber(accessToken, phoneNumberId, pin));
       }
+    } else if (ownApp) {
+      // The token's app (theirs) must be subscribed to the WABA to send its webhooks.
+      await this.call(() => provider.subscribeApp(accessToken, wabaId));
     }
 
     return this.save(
@@ -185,6 +207,7 @@ export class WhatsAppAccountsService {
         phone,
         accessToken,
         tokenExpiresAt: tokenInfo?.expiresAt ?? input.expiresAt,
+        ownApp,
         method: input.method,
         takenField: 'phoneNumberId',
       },
@@ -222,6 +245,7 @@ export class WhatsAppAccountsService {
         phone,
         accessToken: input.apiKey,
         tokenExpiresAt: null,
+        ownApp: null,
         method: 'wati',
         takenField: 'baseUrl',
       },
@@ -241,6 +265,7 @@ export class WhatsAppAccountsService {
       phone: PhoneNumberInfo;
       accessToken: string;
       tokenExpiresAt: Date | null;
+      ownApp: OwnApp | null;
       method: string;
       takenField: string;
     },
@@ -259,6 +284,12 @@ export class WhatsAppAccountsService {
       messagingLimitTier: phone.messagingLimitTier,
       accessTokenEncrypted: this.cipher.encrypt(input.accessToken),
       tokenExpiresAt: input.tokenExpiresAt,
+      ownAppId: input.ownApp?.appId ?? null,
+      ownAppSecretEncrypted: input.ownApp ? this.cipher.encrypt(input.ownApp.appSecret) : null,
+      // Kept across reconnects, so the business doesn't have to update its Meta app.
+      webhookVerifyToken: input.ownApp
+        ? (existing?.webhookVerifyToken ?? randomBytes(24).toString('base64url'))
+        : (existing?.webhookVerifyToken ?? null),
       status: 'connected' as const,
       isSimulated: input.provider === 'mock',
       lastError: null,
@@ -307,6 +338,7 @@ export class WhatsAppAccountsService {
         phoneNumberId,
         simulated: account.isSimulated,
         reconnect: Boolean(existing),
+        ownApp: Boolean(input.ownApp),
       },
       context: ctx,
     });
@@ -384,6 +416,7 @@ export class WhatsAppAccountsService {
       data: {
         status: 'disconnected',
         accessTokenEncrypted: null,
+        ownAppSecretEncrypted: null,
         tokenExpiresAt: null,
         lastError: null,
         disconnectedAt: new Date(),
@@ -405,7 +438,7 @@ export class WhatsAppAccountsService {
       include: withCount,
     });
     if (!row) throw new NotFoundException('WhatsApp number not found');
-    return toAccountDto(row);
+    return toAccountDto(row, this.env.WEB_APP_URL);
   }
 
   private async find(businessId: string, id: string): Promise<WhatsAppAccount> {
@@ -414,11 +447,30 @@ export class WhatsAppAccountsService {
     return row;
   }
 
-  /** Each account uses the provider it was connected with. */
+  /**
+   * Each account uses the provider it was connected with; one connected through its own Meta
+   * app uses that app's credentials (token inspection, media uploads).
+   */
   providerFor(account: WhatsAppAccount): WhatsAppProvider {
     if (account.provider === 'wati') return this.wati(account.apiBaseUrl ?? '');
+    if (account.provider === 'meta' && account.ownAppId && account.ownAppSecretEncrypted) {
+      return this.ownAppProvider({
+        appId: account.ownAppId,
+        appSecret: this.cipher.decrypt(account.ownAppSecretEncrypted),
+      });
+    }
     if (account.provider === this.provider.kind) return this.provider;
     return createProviderForAccount(account, this.env);
+  }
+
+  /** Meta's API with the business's own app credentials. Demo (mock) servers stay simulated. */
+  private ownAppProvider(app: OwnApp): WhatsAppProvider {
+    if (this.provider.kind !== 'meta') return this.provider;
+    return new MetaCloudProvider({
+      graphVersion: this.env.WHATSAPP_GRAPH_VERSION,
+      appId: app.appId,
+      appSecret: app.appSecret,
+    });
   }
 
   tokenOf(account: WhatsAppAccount): string {
@@ -460,6 +512,8 @@ export class WhatsAppAccountsService {
         const field = opts.tokenField ?? 'accessToken';
         const messages: Record<string, string> = {
           code: 'The signup session expired. Please try again.',
+          appSecret:
+            'Meta did not accept this App ID and App secret. Copy both from App settings → Basic.',
           apiKey: 'Wati did not accept this API key. Copy a current key from Wati → Developers.',
         };
         throw fieldError(field, messages[field] ?? 'This access token is invalid or has expired');

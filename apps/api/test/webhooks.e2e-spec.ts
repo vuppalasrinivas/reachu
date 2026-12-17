@@ -239,6 +239,135 @@ describe('POST /webhooks/whatsapp', () => {
   });
 });
 
+describe("a business's own Meta app", () => {
+  const OWN_SECRET = 'c'.repeat(32);
+
+  /** A tenant whose number is connected with a token from its own Meta app. */
+  async function ownAppTenant() {
+    const t = await tenant();
+    const account = await prisma.whatsAppAccount.findUniqueOrThrow({ where: { id: t.accountId } });
+    const res = await t.agent
+      .post('/api/v1/whatsapp/accounts/manual')
+      .send({
+        wabaId: account.wabaId,
+        phoneNumberId: t.phoneNumberId,
+        accessToken: `EAAown${t.phoneNumberId}`.padEnd(60, 'x'),
+        appId: '1234567890123',
+        appSecret: OWN_SECRET,
+      })
+      .expect(201);
+    await prisma.whatsAppAccount.update({ where: { id: t.accountId }, data: { provider: 'meta' } });
+    return { ...t, ownApp: res.body.ownApp as { webhookUrl: string; verifyToken: string } };
+  }
+
+  const hookUrl = (accountId: string) => `/api/v1/webhooks/whatsapp/accounts/${accountId}`;
+  const post = (accountId: string, raw: string, signature?: string) => {
+    const r = request(app.getHttpServer())
+      .post(hookUrl(accountId))
+      .set('Content-Type', 'application/json');
+    if (signature) r.set('X-Hub-Signature-256', signature);
+    return r.send(raw);
+  };
+
+  it('shows the webhook URL and verify token, and stores the app secret encrypted', async () => {
+    const t = await ownAppTenant();
+    expect(t.ownApp).toMatchObject({ appId: '1234567890123' });
+    expect(t.ownApp.webhookUrl).toMatch(new RegExp(`${hookUrl(t.accountId)}$`));
+    expect(t.ownApp.verifyToken).toMatch(/^[\w-]{32}$/);
+    const row = await prisma.whatsAppAccount.findUniqueOrThrow({ where: { id: t.accountId } });
+    expect(row.ownAppSecretEncrypted).toMatch(/^v1:/);
+    expect(row.ownAppSecretEncrypted).not.toContain(OWN_SECRET);
+
+    const list = await t.agent.get('/api/v1/whatsapp/accounts').expect(200);
+    expect(JSON.stringify(list.body)).not.toContain(OWN_SECRET);
+  });
+
+  it('needs the App ID and the secret together', async () => {
+    const t = await tenant();
+    const res = await t.agent
+      .post('/api/v1/whatsapp/accounts/manual')
+      .send({
+        wabaId: '1234567',
+        phoneNumberId: '7654321',
+        accessToken: 'EAA'.padEnd(40, 'x'),
+        appId: '1234567890123',
+      })
+      .expect(400);
+    expect(res.body.fieldErrors).toHaveProperty('appSecret');
+  });
+
+  it("answers Meta's subscription check with that number's verify token only", async () => {
+    const t = await ownAppTenant();
+    const other = await tenant();
+    const check = (id: string, token: string) =>
+      request(app.getHttpServer())
+        .get(hookUrl(id))
+        .query({ 'hub.mode': 'subscribe', 'hub.verify_token': token, 'hub.challenge': 'ok123' });
+    expect((await check(t.accountId, t.ownApp.verifyToken).expect(200)).text).toBe('ok123');
+    await check(t.accountId, 'wrong').expect(403);
+    await check(t.accountId, process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN ?? 'x').expect(403);
+    // A number without its own app has no per-number webhook.
+    await check(other.accountId, t.ownApp.verifyToken).expect(403);
+    await check('not-a-uuid', t.ownApp.verifyToken).expect(400);
+  });
+
+  it("stores events signed with the app's secret, only for that number", async () => {
+    const t = await ownAppTenant();
+    const victim = await tenant();
+    const raw = JSON.stringify(payload(t.phoneNumberId, `wamid.own.${Date.now()}`));
+    expect((await post(t.accountId, raw, sign(raw, OWN_SECRET)).expect(200)).body).toEqual({
+      received: 2,
+    });
+    const rows = await prisma.webhookEvent.findMany({ where: { whatsappAccountId: t.accountId } });
+    expect(rows.map((r) => r.eventType).sort()).toEqual(['message', 'status']);
+
+    // The app's secret can't be used to write into another business's number.
+    const forged = JSON.stringify(payload(victim.phoneNumberId, `wamid.forged.${Date.now()}`));
+    expect((await post(t.accountId, forged, sign(forged, OWN_SECRET)).expect(200)).body).toEqual({
+      received: 0,
+    });
+    expect(
+      await prisma.webhookEvent.count({ where: { whatsappAccountId: victim.accountId } }),
+    ).toBe(0);
+  });
+
+  it('rejects the wrong signature, and keeps the two endpoints apart', async () => {
+    const t = await ownAppTenant();
+    const raw = JSON.stringify(payload(t.phoneNumberId, `wamid.sig.${Date.now()}`));
+    await post(t.accountId, raw).expect(403);
+    await post(t.accountId, raw, sign(raw)).expect(403); // Reachu's own app secret
+    await request(app.getHttpServer())
+      .post('/api/v1/webhooks/whatsapp')
+      .set('Content-Type', 'application/json')
+      .set('X-Hub-Signature-256', sign(raw, OWN_SECRET))
+      .send(raw)
+      .expect(403);
+    expect(webhookQueue.addBulk).not.toHaveBeenCalled();
+  });
+
+  it('keeps the verify token on reconnect, and stops taking webhooks after disconnect', async () => {
+    const t = await ownAppTenant();
+    const account = await prisma.whatsAppAccount.findUniqueOrThrow({ where: { id: t.accountId } });
+    const again = await t.agent
+      .post('/api/v1/whatsapp/accounts/manual')
+      .send({
+        wabaId: account.wabaId,
+        phoneNumberId: t.phoneNumberId,
+        accessToken: `EAAnew${t.phoneNumberId}`.padEnd(60, 'y'),
+        appId: '1234567890123',
+        appSecret: OWN_SECRET,
+      })
+      .expect(201);
+    expect(again.body.ownApp.verifyToken).toBe(t.ownApp.verifyToken);
+
+    await t.agent.delete(`/api/v1/whatsapp/accounts/${t.accountId}`).expect(204);
+    const row = await prisma.whatsAppAccount.findUniqueOrThrow({ where: { id: t.accountId } });
+    expect(row.ownAppSecretEncrypted).toBeNull();
+    const raw = JSON.stringify(payload(t.phoneNumberId, `wamid.gone.${Date.now()}`));
+    await post(t.accountId, raw, sign(raw, OWN_SECRET)).expect(403);
+  });
+});
+
 describe('analytics', () => {
   /** A started campaign with one delivered+read message and one undelivered message. */
   async function deliveredCampaign(t: Tenant) {

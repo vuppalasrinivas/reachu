@@ -230,7 +230,12 @@ describe('MetaCloudProvider', () => {
       [
         {
           body: {
-            data: { is_valid: true, expires_at: 0, scopes: ['whatsapp_business_messaging'] },
+            data: {
+              is_valid: true,
+              expires_at: 0,
+              scopes: ['whatsapp_business_messaging'],
+              app_id: '987654321',
+            },
           },
         },
         { body: { data: { is_valid: false, expires_at: 1767225600 } } },
@@ -241,6 +246,7 @@ describe('MetaCloudProvider', () => {
       valid: true,
       expiresAt: null,
       scopes: ['whatsapp_business_messaging'],
+      appId: '987654321',
     });
     expect(await p.inspectToken(TOKEN)).toEqual({
       valid: false,

@@ -152,23 +152,26 @@ Indexes `(business_id, created_at DESC)` and `(created_at)`. Append-only: the ap
 
 ### ✅ whatsapp_accounts
 
-| column                                | type                     | notes                                                                       |
-| ------------------------------------- | ------------------------ | --------------------------------------------------------------------------- |
-| id, business_id                       |                          |                                                                             |
-| provider                              | enum `wa_provider`       | `meta` (Cloud API), `mock` (simulated) or `wati`                            |
-| api_base_url                          | text NULL                | Wati only: API host, validated to be `https://*.wati.io`                    |
-| waba_id                               | text                     | Meta: WhatsApp Business Account id. Wati: workspace (tenant) id             |
-| phone_number_id                       | text                     | unique globally. Wati: `wati:<workspace id>` (one account per workspace)    |
-| display_phone_number                  | text                     |                                                                             |
-| verified_name                         | text NULL                |                                                                             |
-| access_token_encrypted                | text NULL                | AES-256-GCM, `v1:iv:tag:ciphertext`. NULL after disconnect. Never returned. |
-| token_expires_at                      | timestamptz NULL         | NULL = no expiry (system-user token)                                        |
-| status                                | enum `wa_account_status` | `connected, token_expired, error, disconnected`                             |
-| quality_rating, messaging_limit_tier  | text NULL                | from Meta                                                                   |
-| is_simulated                          | boolean                  | created by the mock provider; the UI labels it "Simulated"                  |
-| last_error                            | text NULL                | Meta's error message (never contains the token), max 300 chars              |
-| connected_at, disconnected_at         | timestamptz              |                                                                             |
-| last_verified_at, templates_synced_at | timestamptz NULL         |                                                                             |
+| column                                | type                     | notes                                                                               |
+| ------------------------------------- | ------------------------ | ----------------------------------------------------------------------------------- |
+| id, business_id                       |                          |                                                                                     |
+| provider                              | enum `wa_provider`       | `meta` (Cloud API), `mock` (simulated) or `wati`                                    |
+| api_base_url                          | text NULL                | Wati only: API host, validated to be `https://*.wati.io`                            |
+| waba_id                               | text                     | Meta: WhatsApp Business Account id. Wati: workspace (tenant) id                     |
+| phone_number_id                       | text                     | unique globally. Wati: `wati:<workspace id>` (one account per workspace)            |
+| display_phone_number                  | text                     |                                                                                     |
+| verified_name                         | text NULL                |                                                                                     |
+| access_token_encrypted                | text NULL                | AES-256-GCM, `v1:iv:tag:ciphertext`. NULL after disconnect. Never returned.         |
+| token_expires_at                      | timestamptz NULL         | NULL = no expiry (system-user token)                                                |
+| own_app_id                            | text NULL                | The business's own Meta app, when it connected with that app's token                |
+| own_app_secret_encrypted              | text NULL                | That app's secret, encrypted like the token. NULL after disconnect. Never returned. |
+| webhook_verify_token                  | text NULL                | Verify token for the own app's webhook URL; kept across reconnects                  |
+| status                                | enum `wa_account_status` | `connected, token_expired, error, disconnected`                                     |
+| quality_rating, messaging_limit_tier  | text NULL                | from Meta                                                                           |
+| is_simulated                          | boolean                  | created by the mock provider; the UI labels it "Simulated"                          |
+| last_error                            | text NULL                | Meta's error message (never contains the token), max 300 chars                      |
+| connected_at, disconnected_at         | timestamptz              |                                                                                     |
+| last_verified_at, templates_synced_at | timestamptz NULL         |                                                                                     |
 
 Unique `(phone_number_id)` globally, because a phone number can belong to only one tenant. A number connected to one business, even if disconnected later, can't be connected by another business without support stepping in. Index `(business_id)`.
 

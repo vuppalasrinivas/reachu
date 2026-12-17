@@ -220,6 +220,11 @@ export interface WhatsAppAccountDto {
   templateCount: number;
   /** WhatsApp won't list this account's templates; admins add them by hand. */
   templatesNotListable: boolean;
+  /**
+   * Set when the number is connected through the business's own Meta app: where that app must
+   * send its webhooks, and the verify token Meta asks for. Null otherwise.
+   */
+  ownApp: { appId: string; webhookUrl: string; verifyToken: string } | null;
 }
 
 /** Public connection settings for the web app. Contains no secrets. */

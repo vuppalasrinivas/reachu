@@ -8,17 +8,46 @@ const metaId = (label: string) =>
     .trim()
     .regex(/^\d{5,25}$/, { error: `${label} is the number shown in Meta (digits only)` });
 
-/** Connect with ids and a token copied from Meta (test numbers, system-user tokens). */
-export const manualConnectSchema = z.object({
-  wabaId: metaId('WhatsApp Business Account ID'),
-  phoneNumberId: metaId('Phone number ID'),
-  accessToken: z
+/** An optional field where a blank form input means "not given". */
+const optionalField = <T extends z.ZodType<string | undefined, string | undefined>>(schema: T) =>
+  z
     .string()
     .trim()
-    .min(20, { error: 'Paste the full access token' })
-    .max(4096)
-    .regex(/^\S+$/, { error: 'The token cannot contain spaces' }),
-});
+    .optional()
+    .transform((v) => v || undefined)
+    .pipe(schema);
+
+/**
+ * Connect with ids and a token copied from Meta (test numbers, system-user tokens). appId and
+ * appSecret are given when the token comes from the business's own Meta app: Reachu then takes
+ * that app's webhooks, signed with its secret. Both or neither.
+ */
+export const manualConnectSchema = z
+  .object({
+    wabaId: metaId('WhatsApp Business Account ID'),
+    phoneNumberId: metaId('Phone number ID'),
+    accessToken: z
+      .string()
+      .trim()
+      .min(20, { error: 'Paste the full access token' })
+      .max(4096)
+      .regex(/^\S+$/, { error: 'The token cannot contain spaces' }),
+    appId: optionalField(metaId('App ID').optional()),
+    appSecret: optionalField(
+      z
+        .string()
+        .regex(/^[a-f0-9]{32}$/i, {
+          error: 'The App secret is 32 letters and digits (App settings → Basic)',
+        })
+        .optional(),
+    ),
+  })
+  .superRefine((v, ctx) => {
+    if (v.appId && !v.appSecret)
+      ctx.addIssue({ code: 'custom', path: ['appSecret'], message: 'Enter the App secret too' });
+    if (v.appSecret && !v.appId)
+      ctx.addIssue({ code: 'custom', path: ['appId'], message: 'Enter the App ID too' });
+  });
 export type ManualConnectInput = z.infer<typeof manualConnectSchema>;
 
 const optionalText = (max: number) =>

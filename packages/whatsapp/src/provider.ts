@@ -15,6 +15,8 @@ export interface TokenInfo {
   /** NULL = does not expire. */
   expiresAt: Date | null;
   scopes: string[];
+  /** The Meta app the token was issued for, when the provider reports it. */
+  appId?: string;
 }
 
 export interface ProviderTemplate {

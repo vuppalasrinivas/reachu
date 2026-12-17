@@ -1,13 +1,22 @@
 import { ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@wa/db';
 import type { WebhookProcessJob } from '@wa/shared';
-import { parseMetaWebhook, verifyMetaSignature, webhookDedupeKey } from '@wa/whatsapp';
+import {
+  parseMetaWebhook,
+  verifyMetaSignature,
+  webhookDedupeKey,
+  type TokenCipher,
+  type WebhookEvent,
+} from '@wa/whatsapp';
 import type { Queue } from 'bullmq';
 import { timingSafeEqual } from 'node:crypto';
 import { ENV } from '../config/config.module';
 import type { Env } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
 import { WEBHOOK_QUEUE } from '../queue/queue.module';
+import { TOKEN_CIPHER } from '../whatsapp/whatsapp.tokens';
+
+type TargetAccount = { id: string; businessId: string; phoneNumberId: string; wabaId: string };
 
 /**
  * Meta webhook intake. It only verifies, stores and enqueues: applying events happens in the
@@ -21,22 +30,27 @@ export class WebhooksService {
     private readonly prisma: PrismaService,
     @Inject(ENV) private readonly env: Env,
     @Inject(WEBHOOK_QUEUE) private readonly queue: Queue<WebhookProcessJob>,
+    @Inject(TOKEN_CIPHER) private readonly cipher: TokenCipher,
   ) {}
 
   /** Meta's subscription handshake: echo the challenge if the verify token matches. */
   verifySubscription(mode: unknown, token: unknown, challenge: unknown): string {
-    const expected = this.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN;
-    if (
-      !expected ||
-      mode !== 'subscribe' ||
-      typeof token !== 'string' ||
-      typeof challenge !== 'string' ||
-      !/^[A-Za-z0-9_-]{1,200}$/.test(challenge) ||
-      !safeEqual(token, expected)
-    ) {
-      throw new ForbiddenException('Webhook verification failed');
-    }
-    return challenge;
+    return checkSubscription(this.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN, mode, token, challenge);
+  }
+
+  /** The handshake for a business's own Meta app, with that number's verify token. */
+  async verifyAccountSubscription(
+    accountId: string,
+    mode: unknown,
+    token: unknown,
+    challenge: unknown,
+  ): Promise<string> {
+    const account = await this.prisma.whatsAppAccount.findUnique({
+      where: { id: accountId },
+      select: { ownAppId: true, webhookVerifyToken: true },
+    });
+    const expected = account?.ownAppId ? account.webhookVerifyToken : null;
+    return checkSubscription(expected, mode, token, challenge);
   }
 
   async receive(
@@ -48,7 +62,46 @@ export class WebhooksService {
     if (!secret || !rawBody || !verifyMetaSignature(rawBody, signature, secret)) {
       throw new ForbiddenException('Invalid webhook signature');
     }
-    const events = parseMetaWebhook(body);
+    return this.store(parseMetaWebhook(body), null);
+  }
+
+  /**
+   * Webhooks from a business's own Meta app, signed with that app's secret. They can only ever
+   * reach this one number: events naming any other number or WABA are dropped, so one
+   * business's app can't write into another business's account.
+   */
+  async receiveForAccount(
+    accountId: string,
+    rawBody: Buffer | undefined,
+    signature: string | undefined,
+    body: unknown,
+  ): Promise<{ received: number }> {
+    const account = await this.prisma.whatsAppAccount.findUnique({
+      where: { id: accountId },
+      select: {
+        id: true,
+        businessId: true,
+        phoneNumberId: true,
+        wabaId: true,
+        provider: true,
+        ownAppSecretEncrypted: true,
+      },
+    });
+    const secret =
+      account?.provider === 'meta' && account.ownAppSecretEncrypted
+        ? this.cipher.decrypt(account.ownAppSecretEncrypted)
+        : null;
+    if (!account || !secret || !rawBody || !verifyMetaSignature(rawBody, signature, secret)) {
+      throw new ForbiddenException('Invalid webhook signature');
+    }
+    return this.store(parseMetaWebhook(body), [account]);
+  }
+
+  /** Stores events for the accounts they name (all Meta accounts, or only `only`), then queues them. */
+  private async store(
+    events: WebhookEvent[],
+    only: TargetAccount[] | null,
+  ): Promise<{ received: number }> {
     if (!events.length) return { received: 0 };
 
     // The phone number id identifies the tenant; template events name only the WhatsApp
@@ -60,13 +113,15 @@ export class WebhooksService {
       if (e.type === 'template_status') wabaIds.add(e.wabaId);
       else numberIds.add(e.phoneNumberId);
     }
-    const accounts = await this.prisma.whatsAppAccount.findMany({
-      where: {
-        provider: 'meta',
-        OR: [{ phoneNumberId: { in: [...numberIds] } }, { wabaId: { in: [...wabaIds] } }],
-      },
-      select: { id: true, businessId: true, phoneNumberId: true, wabaId: true },
-    });
+    const accounts =
+      only ??
+      (await this.prisma.whatsAppAccount.findMany({
+        where: {
+          provider: 'meta',
+          OR: [{ phoneNumberId: { in: [...numberIds] } }, { wabaId: { in: [...wabaIds] } }],
+        },
+        select: { id: true, businessId: true, phoneNumberId: true, wabaId: true },
+      }));
     const data: Prisma.WebhookEventCreateManyInput[] = [];
     let unmatched = 0;
     for (const event of events) {
@@ -113,6 +168,25 @@ export class WebhooksService {
     }
     return { received: rows.length };
   }
+}
+
+function checkSubscription(
+  expected: string | null | undefined,
+  mode: unknown,
+  token: unknown,
+  challenge: unknown,
+): string {
+  if (
+    !expected ||
+    mode !== 'subscribe' ||
+    typeof token !== 'string' ||
+    typeof challenge !== 'string' ||
+    !/^[A-Za-z0-9_-]{1,200}$/.test(challenge) ||
+    !safeEqual(token, expected)
+  ) {
+    throw new ForbiddenException('Webhook verification failed');
+  }
+  return challenge;
 }
 
 function safeEqual(a: string, b: string): boolean {

@@ -29,6 +29,27 @@ describe('manualConnectSchema', () => {
     expect(r.success).toBe(false);
     expect(r.error?.issues[0]?.path).toEqual([field]);
   });
+
+  it('takes an own app as App ID plus secret, treating blanks as not given', () => {
+    const own = { appId: ' 1234567890123 ', appSecret: 'a'.repeat(32) };
+    expect(manualConnectSchema.parse({ ...valid, ...own })).toMatchObject({
+      appId: '1234567890123',
+      appSecret: 'a'.repeat(32),
+    });
+    const blank = manualConnectSchema.parse({ ...valid, appId: '', appSecret: '  ' });
+    expect(blank.appId).toBeUndefined();
+    expect(blank.appSecret).toBeUndefined();
+  });
+
+  it.each([
+    ['appSecret', { appId: '1234567890123' }],
+    ['appId', { appSecret: 'b'.repeat(32) }],
+    ['appSecret', { appId: '1234567890123', appSecret: 'not-a-secret' }],
+  ])('requires a valid App ID and secret together (%s)', (field, patch) => {
+    const r = manualConnectSchema.safeParse({ ...valid, ...patch });
+    expect(r.success).toBe(false);
+    expect(r.error?.issues[0]?.path).toEqual([field]);
+  });
 });
 
 describe('listTemplatesQuerySchema', () => {

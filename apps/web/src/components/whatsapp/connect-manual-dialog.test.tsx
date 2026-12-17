@@ -53,6 +53,46 @@ describe('ConnectManualDialog', () => {
     expect(onConnected).not.toHaveBeenCalled();
   });
 
+  it('sends own-app credentials only when that box is ticked', async () => {
+    fetchMock.mockResolvedValue(
+      json({ id: 'a2', displayPhoneNumber: '+91 90000 54321', ownApp: { appId: '1' } }, 201),
+    );
+    const { user, onConnected } = setup();
+    expect(screen.queryByLabelText('App secret')).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText('WhatsApp Business Account ID'), '102290129340398');
+    await user.type(screen.getByLabelText('Phone number ID'), '106540352242922');
+    await user.type(screen.getByLabelText('Access token'), 'EAAG' + 'x'.repeat(40));
+    await user.click(screen.getByRole('checkbox', { name: /my own Meta app/ }));
+    await user.type(screen.getByLabelText('App ID'), '1234567890123');
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(await screen.findByText('Enter the App secret too')).toBeInTheDocument();
+    expect(screen.getByLabelText('App secret')).toHaveAttribute('type', 'password');
+    await user.type(screen.getByLabelText('App secret'), 'f'.repeat(32));
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(onConnected).toHaveBeenCalled());
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toMatchObject({
+      appId: '1234567890123',
+      appSecret: 'f'.repeat(32),
+    });
+  });
+
+  it('leaves out App ID and secret when the box is unticked again', async () => {
+    fetchMock.mockResolvedValue(json({ id: 'a3', displayPhoneNumber: '+91 90000 11111' }, 201));
+    const { user, onConnected } = setup();
+    await user.type(screen.getByLabelText('WhatsApp Business Account ID'), '102290129340398');
+    await user.type(screen.getByLabelText('Phone number ID'), '106540352242922');
+    await user.type(screen.getByLabelText('Access token'), 'EAAG' + 'x'.repeat(40));
+    const box = screen.getByRole('checkbox', { name: /my own Meta app/ });
+    await user.click(box);
+    await user.type(screen.getByLabelText('App ID'), '1234567890123');
+    await user.click(box);
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(onConnected).toHaveBeenCalled());
+    const body = JSON.parse(fetchMock.mock.calls[0]![1].body);
+    expect(body).not.toHaveProperty('appId');
+    expect(body).not.toHaveProperty('appSecret');
+  });
+
   it('in demo mode fills sample values and connects', async () => {
     fetchMock.mockResolvedValue(json({ id: 'a1', displayPhoneNumber: '+91 90000 12345' }, 201));
     const { user, onConnected, onOpenChange } = setup(true);

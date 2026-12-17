@@ -41,6 +41,16 @@ A production number has none of these limits.
 - The API exchanges the `code` server-side (`/oauth/access_token` with the app secret) for a business token, subscribes the app to the WABA (`POST /{waba_id}/subscribed_apps`), registers the phone number if needed, and stores the token encrypted.
 - The code exchange never happens in the browser, and tokens are never returned to it.
 
+### A business's own Meta app (before Tech Provider status)
+
+Until Reachu is a verified Tech Provider, a business can still connect with a Meta app of its own:
+
+- It creates a Meta app and WhatsApp Business Account in its **own** business portfolio, a system-user token for that app, and adds a payment method (Meta bills it directly).
+- In Reachu: WhatsApp Accounts → Connect with an access token, ticking "This token is from my own Meta app" and giving the App ID and App secret (App settings → Basic).
+- Reachu inspects the token with that app's credentials (it must belong to that app), subscribes that app to the WABA (`POST /{waba_id}/subscribed_apps`), and stores the secret encrypted (`own_app_secret_encrypted`).
+- The account card then shows a callback URL, `/api/v1/webhooks/whatsapp/accounts/<account id>`, and a per-number verify token. The business pastes both into its app (WhatsApp → Configuration) and subscribes the `messages` and `message_template_status_update` fields.
+- That endpoint checks signatures with that app's secret and stores events **only for that number and its WABA**; anything else in the payload is dropped, so one business's app can't write into another business's account. Disconnecting wipes the secret, after which the endpoint answers `403`.
+
 ### Configuration
 
 | Variable                                 | Needed for                                               | Notes                                                                                              |

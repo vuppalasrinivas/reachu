@@ -1,9 +1,18 @@
 import type { MessageTemplate, WhatsAppAccount } from '@wa/db';
 import type { MessageTemplateDto, TemplateComponent, WhatsAppAccountDto } from '@wa/shared';
 
-/** The encrypted token is deliberately absent: it never leaves the server. */
+/** Where a business's own Meta app sends its webhooks (see WebhooksController). */
+export function ownAppWebhookUrl(appUrl: string, accountId: string): string {
+  return `${appUrl.replace(/\/+$/, '')}/api/v1/webhooks/whatsapp/accounts/${accountId}`;
+}
+
+/**
+ * The encrypted token and app secret are deliberately absent: they never leave the server.
+ * appUrl is the public app URL (WEB_APP_URL), which also serves the API.
+ */
 export function toAccountDto(
   a: WhatsAppAccount & { _count?: { templates: number } },
+  appUrl: string,
 ): WhatsAppAccountDto {
   return {
     id: a.id,
@@ -24,6 +33,14 @@ export function toAccountDto(
     templatesSyncedAt: a.templatesSyncedAt?.toISOString() ?? null,
     templateCount: a._count?.templates ?? 0,
     templatesNotListable: a.templatesNotListable,
+    ownApp:
+      a.ownAppId && a.webhookVerifyToken
+        ? {
+            appId: a.ownAppId,
+            webhookUrl: ownAppWebhookUrl(appUrl, a.id),
+            verifyToken: a.webhookVerifyToken,
+          }
+        : null,
   };
 }
 

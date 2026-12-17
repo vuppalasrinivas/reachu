@@ -450,42 +450,49 @@ enum TemplateStatus {
 }
 
 model WhatsAppAccount {
-  id                   String          @id @default(uuid(7)) @db.Uuid
-  businessId           String          @map("business_id") @db.Uuid
+  id                    String          @id @default(uuid(7)) @db.Uuid
+  businessId            String          @map("business_id") @db.Uuid
   /// meta = Cloud API directly, mock = simulated, wati = through the Wati API.
-  provider             WaProvider      @default(meta)
+  provider              WaProvider      @default(meta)
   /// Wati only: API host, e.g. https://live-mt-server.wati.io. Validated to be under wati.io.
-  apiBaseUrl           String?         @map("api_base_url")
+  apiBaseUrl            String?         @map("api_base_url")
   /// Meta: WhatsApp Business Account id. Wati: workspace (tenant) id.
-  wabaId               String          @map("waba_id")
+  wabaId                String          @map("waba_id")
   /// Globally unique: a number can belong to only one business on the platform.
   /// Wati accounts use "wati:<tenant id>" (one account per Wati workspace).
-  phoneNumberId        String          @unique @map("phone_number_id")
-  displayPhoneNumber   String          @map("display_phone_number")
-  verifiedName         String?         @map("verified_name")
+  phoneNumberId         String          @unique @map("phone_number_id")
+  displayPhoneNumber    String          @map("display_phone_number")
+  verifiedName          String?         @map("verified_name")
   /// AES-256-GCM, "v1:iv:tag:ciphertext". NULL once disconnected. Never leaves the server.
-  accessTokenEncrypted String?         @map("access_token_encrypted")
+  accessTokenEncrypted  String?         @map("access_token_encrypted")
   /// NULL = no expiry (system-user token).
-  tokenExpiresAt       DateTime?       @map("token_expires_at") @db.Timestamptz(6)
-  status               WaAccountStatus @default(connected)
-  qualityRating        String?         @map("quality_rating")
-  messagingLimitTier   String?         @map("messaging_limit_tier")
+  tokenExpiresAt        DateTime?       @map("token_expires_at") @db.Timestamptz(6)
+  /// The business's own Meta app, when it connects with that app's token instead of ours (no
+  /// Tech Provider status needed). Its webhooks come to /webhooks/whatsapp/accounts/<id>,
+  /// signed with this app's secret. Encrypted like the token; wiped on disconnect.
+  ownAppId              String?         @map("own_app_id")
+  ownAppSecretEncrypted String?         @map("own_app_secret_encrypted")
+  /// Verify token for that webhook URL's subscription handshake. Kept across reconnects.
+  webhookVerifyToken    String?         @map("webhook_verify_token")
+  status                WaAccountStatus @default(connected)
+  qualityRating         String?         @map("quality_rating")
+  messagingLimitTier    String?         @map("messaging_limit_tier")
   /// Created by the mock provider: data is simulated and nothing reaches WhatsApp.
-  isSimulated          Boolean         @default(false) @map("is_simulated")
+  isSimulated           Boolean         @default(false) @map("is_simulated")
   /// Sanitised provider error message, shown to the business.
-  lastError            String?         @map("last_error")
-  connectedAt          DateTime        @default(now()) @map("connected_at") @db.Timestamptz(6)
-  disconnectedAt       DateTime?       @map("disconnected_at") @db.Timestamptz(6)
-  lastVerifiedAt       DateTime?       @map("last_verified_at") @db.Timestamptz(6)
-  templatesSyncedAt    DateTime?       @map("templates_synced_at") @db.Timestamptz(6)
+  lastError             String?         @map("last_error")
+  connectedAt           DateTime        @default(now()) @map("connected_at") @db.Timestamptz(6)
+  disconnectedAt        DateTime?       @map("disconnected_at") @db.Timestamptz(6)
+  lastVerifiedAt        DateTime?       @map("last_verified_at") @db.Timestamptz(6)
+  templatesSyncedAt     DateTime?       @map("templates_synced_at") @db.Timestamptz(6)
   /// WhatsApp refuses to list this account's templates (Meta's developer test accounts), so
   /// admins add them by hand. Set and cleared by template sync.
-  templatesNotListable Boolean         @default(false) @map("templates_not_listable")
+  templatesNotListable  Boolean         @default(false) @map("templates_not_listable")
   /// Last fetch of Meta's own cost figures (pricing_analytics), and why it failed if it did.
-  billingSyncedAt      DateTime?       @map("billing_synced_at") @db.Timestamptz(6)
-  billingSyncError     String?         @map("billing_sync_error")
-  createdAt            DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  billingSyncedAt       DateTime?       @map("billing_synced_at") @db.Timestamptz(6)
+  billingSyncError      String?         @map("billing_sync_error")
+  createdAt             DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   business       Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
   templates      MessageTemplate[]
