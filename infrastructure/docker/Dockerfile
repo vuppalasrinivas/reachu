@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # One multi-stage Dockerfile for the monorepo. Build a specific app with --target api|worker|web.
 
-FROM node:24-bookworm-slim AS base
+FROM node:26-bookworm-slim AS base
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
